@@ -1,0 +1,20 @@
+syntax = "proto3";
+
+package inference;
+
+message IdentifyRequest {
+    bytes identifier = 1;
+}
+
+message AddressResponse {
+    string ip1 = 1;
+    string ip2 = 2;
+    bytes new_identifier = 3;
+}
+
+service GatewayController {
+    rpc SendIdentify (IdentifyRequest) returns (AddressResponse);
+}
+
+
+

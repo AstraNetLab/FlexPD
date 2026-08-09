@@ -1,0 +1,18 @@
+controller:
+  host: "0.0.0.0"
+  port: 50052
+
+scheduler:
+  default_algorithm: "random_round_robin"   # 算法模块名
+
+task:
+  id_max: 1000000                          # 任务ID上限，超出后从0回绕
+  store_max: 1000000                       # 存储任务数量上限（建议与id_max一致）
+
+pool:
+  heartbeat_timeout: 120                    # 保活超时（秒）
+  check_interval: 120                       # 保活检查间隔（秒）
+  id_start_prefill: 1                   # prefill 池 ID 起始值
+  id_start_decode: 201                    # decode 池 ID 起始值
+logging:
+  level: "INFO"

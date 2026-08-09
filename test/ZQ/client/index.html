@@ -1,0 +1,811 @@
+<!-- index.html -->
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>智算融合网络分离式推理调度系统 | 用户界面</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            background: #f7f8fa;
+            font-family: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+            height: 100vh;
+            overflow: hidden;
+        }
+
+        /* 主布局 */
+        .app {
+            display: flex;
+            height: 100vh;
+            max-width: 1600px;
+            margin: 0 auto;
+            background: white;
+            box-shadow: 0 0 40px rgba(0,0,0,0.05);
+        }
+
+        /* 左侧聊天区 */
+        .chat-area {
+            flex: 3;
+            display: flex;
+            flex-direction: column;
+            border-right: 1px solid #e9ecef;
+            background: #ffffff;
+        }
+
+        .chat-header {
+            padding: 1.2rem 1.5rem;
+            border-bottom: 1px solid #e9ecef;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            background: white;
+        }
+
+        .chat-header h2 {
+            font-size: 1.25rem;
+            font-weight: 600;
+            color: #1e293b;
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+        }
+
+        .clear-btn {
+            background: none;
+            border: none;
+            color: #94a3b8;
+            cursor: pointer;
+            font-size: 0.9rem;
+            padding: 0.4rem 0.8rem;
+            border-radius: 8px;
+            transition: all 0.2s;
+            display: flex;
+            align-items: center;
+            gap: 0.4rem;
+        }
+
+        .clear-btn:hover {
+            background: #f1f5f9;
+            color: #ef4444;
+        }
+
+        /* 消息列表 */
+        .messages-container {
+            flex: 1;
+            overflow-y: auto;
+            padding: 1.5rem;
+            display: flex;
+            flex-direction: column;
+            gap: 1.2rem;
+            background: #fafcff;
+        }
+
+        .message {
+            max-width: 85%;
+            padding: 0.8rem 1rem;
+            border-radius: 1rem;
+            line-height: 1.5;
+            font-size: 0.95rem;
+            animation: fadeIn 0.2s ease;
+        }
+
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(8px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+
+        .message.user {
+            align-self: flex-end;
+            background: #eef2ff;
+            color: #1e293b;
+            border-bottom-right-radius: 0.25rem;
+        }
+
+        .message.assistant {
+            align-self: flex-start;
+            background: white;
+            border: 1px solid #e2e8f0;
+            border-bottom-left-radius: 0.25rem;
+            box-shadow: 0 1px 2px rgba(0,0,0,0.03);
+        }
+
+        .message.error {
+            background: #fee2e2;
+            color: #b91c1c;
+            border: 1px solid #fecaca;
+            align-self: center;
+            max-width: 90%;
+        }
+
+        .message-header {
+            font-size: 0.7rem;
+            color: #64748b;
+            margin-bottom: 0.4rem;
+            display: flex;
+            gap: 0.5rem;
+            align-items: center;
+        }
+
+        .message-content {
+            white-space: pre-wrap;
+            word-break: break-word;
+        }
+
+        /* 打字指示器 */
+        .typing-indicator {
+            display: flex;
+            gap: 4px;
+            padding: 0.8rem 1rem;
+            background: white;
+            border: 1px solid #e2e8f0;
+            border-radius: 1rem;
+            width: fit-content;
+            align-self: flex-start;
+        }
+
+        .typing-dot {
+            width: 6px;
+            height: 6px;
+            background: #94a3b8;
+            border-radius: 50%;
+            animation: pulse 1.4s infinite;
+        }
+
+        .typing-dot:nth-child(2) { animation-delay: 0.2s; }
+        .typing-dot:nth-child(3) { animation-delay: 0.4s; }
+
+        @keyframes pulse {
+            0%, 60%, 100% { transform: translateY(0); opacity: 0.4; }
+            30% { transform: translateY(-6px); opacity: 1; }
+        }
+
+        /* 输入区 */
+        .input-area {
+            padding: 1rem 1.5rem 1.5rem;
+            border-top: 1px solid #e9ecef;
+            background: white;
+        }
+
+        .input-wrapper {
+            display: flex;
+            gap: 0.75rem;
+            align-items: flex-end;
+        }
+
+        textarea {
+            flex: 1;
+            border: 1px solid #e2e8f0;
+            border-radius: 1rem;
+            padding: 0.75rem 1rem;
+            font-family: inherit;
+            font-size: 0.9rem;
+            resize: none;
+            outline: none;
+            transition: 0.2s;
+            background: #ffffff;
+        }
+
+        textarea:focus {
+            border-color: #6366f1;
+            box-shadow: 0 0 0 2px rgba(99,102,241,0.1);
+        }
+
+        button.send-btn {
+            background: #6366f1;
+            border: none;
+            color: white;
+            padding: 0.75rem 1.2rem;
+            border-radius: 1rem;
+            font-weight: 500;
+            cursor: pointer;
+            transition: 0.2s;
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+        }
+
+        button.send-btn:hover:not(:disabled) {
+            background: #4f46e5;
+            transform: translateY(-1px);
+        }
+
+        button.send-btn:disabled {
+            opacity: 0.6;
+            cursor: not-allowed;
+        }
+
+        /* 右侧配置区 */
+        .config-area {
+            flex: 1;
+            background: #ffffff;
+            padding: 1.5rem;
+            overflow-y: auto;
+            border-left: 1px solid #e9ecef;
+        }
+
+        .config-section {
+            margin-bottom: 1.8rem;
+        }
+
+        .config-section h3 {
+            font-size: 0.9rem;
+            font-weight: 600;
+            color: #1e293b;
+            margin-bottom: 0.8rem;
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+            letter-spacing: -0.2px;
+        }
+
+        .config-field {
+            margin-bottom: 1rem;
+        }
+
+        label {
+            font-size: 0.8rem;
+            color: #475569;
+            display: block;
+            margin-bottom: 0.3rem;
+        }
+
+        input, select {
+            width: 100%;
+            padding: 0.5rem 0.75rem;
+            border: 1px solid #e2e8f0;
+            border-radius: 0.6rem;
+            font-size: 0.85rem;
+            outline: none;
+            transition: 0.2s;
+        }
+
+        input:focus, select:focus {
+            border-color: #6366f1;
+        }
+
+        .checkbox-group {
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+            margin: 0.5rem 0 0.2rem;
+        }
+
+        .checkbox-group input {
+            width: 16px;
+            margin: 0;
+        }
+
+        .param-row {
+            margin-top: 0.5rem;
+            margin-left: 1.2rem;
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+        }
+
+        .param-row input {
+            width: 100px;
+            flex: 1;
+        }
+
+        .param-row span {
+            font-size: 0.75rem;
+            color: #64748b;
+        }
+
+        hr {
+            margin: 1rem 0;
+            border: none;
+            border-top: 1px solid #eef2ff;
+        }
+
+        /* 指标面板 */
+        .metrics-panel {
+            background: #f8fafc;
+            border-radius: 1rem;
+            padding: 1rem;
+            margin-top: 1.5rem;
+            transition: all 0.2s;
+        }
+
+        .metrics-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 0.8rem;
+        }
+
+        .metrics-header h3 {
+            margin-bottom: 0;
+            font-size: 0.9rem;
+            font-weight: 600;
+            color: #1e293b;
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+        }
+
+        .toggle-metrics-btn {
+            background: none;
+            border: none;
+            cursor: pointer;
+            color: #64748b;
+            font-size: 0.9rem;
+            padding: 0.2rem 0.5rem;
+            border-radius: 6px;
+            transition: all 0.2s;
+        }
+
+        .toggle-metrics-btn:hover {
+            background: #e2e8f0;
+            color: #1e293b;
+        }
+
+        .metrics-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 0.8rem;
+        }
+
+        .metric-card {
+            background: white;
+            padding: 0.5rem 0.7rem;
+            border-radius: 0.7rem;
+            border: 1px solid #eef2ff;
+        }
+
+        .metric-label {
+            font-size: 0.7rem;
+            color: #64748b;
+            text-transform: uppercase;
+            letter-spacing: 0.3px;
+        }
+
+        .metric-value {
+            font-weight: 600;
+            font-size: 1rem;
+            color: #0f172a;
+            margin-top: 0.2rem;
+            font-family: 'JetBrains Mono', monospace;
+        }
+
+        .metric-unit {
+            font-size: 0.7rem;
+            font-weight: normal;
+            color: #64748b;
+        }
+
+        .empty-history {
+            text-align: center;
+            color: #94a3b8;
+            padding: 2rem;
+            font-size: 0.9rem;
+        }
+
+        .show-metrics-btn {
+            background: #f1f5f9;
+            border: 1px solid #e2e8f0;
+            border-radius: 1rem;
+            padding: 0.6rem 1rem;
+            text-align: center;
+            margin-top: 1.5rem;
+            cursor: pointer;
+            font-size: 0.8rem;
+            color: #3b82f6;
+            transition: 0.2s;
+        }
+
+        .show-metrics-btn:hover {
+            background: #eef2ff;
+        }
+
+        .hidden-metrics {
+            display: none;
+        }
+    </style>
+</head>
+<body>
+<div class="app">
+    <!-- 左侧聊天区 -->
+    <div class="chat-area">
+        <div class="chat-header">
+            <h2><i class="fas fa-comment-dots" style="color:#6366f1;"></i> 对话</h2>
+            <button class="clear-btn" id="clearBtn"><i class="fas fa-trash-alt"></i> 清空记录</button>
+        </div>
+        <div class="messages-container" id="messagesContainer">
+            <div class="empty-history" id="emptyPlaceholder">
+                <i class="fas fa-robot" style="font-size: 2rem; margin-bottom: 0.5rem; display: block;"></i>
+                发送消息开始对话
+            </div>
+        </div>
+        <div class="input-area">
+            <div class="input-wrapper">
+                <textarea id="messageInput" rows="2" placeholder="输入消息... (Shift+Enter 换行，Enter 发送)"></textarea>
+                <button class="send-btn" id="sendBtn"><i class="fas fa-paper-plane"></i> 发送</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 右侧配置区 -->
+    <div class="config-area">
+        <div class="config-section">
+            <h3><i class="fas fa-server"></i> 服务配置</h3>
+            <div class="config-field">
+                <label>SLO</label>
+                <input type="text" id="vllmUrl" placeholder="1500/40" value="http://172.18.0.170:8000">
+            </div>
+            <div class="config-field">
+                <label>模型型号</label>
+                <input type="text" id="modelName" placeholder="例如: meta-llama/Llama-2-7b-chat-hf" value="DeepSeek-R1-Distill-Qwen-7B">
+            </div>
+        </div>
+
+        <div class="config-section">
+            <h3><i class="fas fa-cogs"></i> 请求模式</h3>
+            <div class="config-field">
+                <select id="modeSelect">
+                    <option value="chat">Chat 模式 (v1/chat/completions)</option>
+                    <option value="completions">Completions 模式 (v1/completions)</option>
+                </select>
+            </div>
+            <div class="checkbox-group">
+                <input type="checkbox" id="streamCheckbox">
+                <label>启用流式传输 (Stream)</label>
+            </div>
+            <div class="checkbox-group">
+                <input type="checkbox" id="ragCheckbox">
+                <label>G</label>
+            </div>
+        </div>
+
+        <div class="config-section">
+            <h3><i class="fas fa-chart-line"></i> 生成参数</h3>
+            <!-- Temperature -->
+            <div class="checkbox-group">
+                <input type="checkbox" id="tempEnable">
+                <label>Temperature</label>
+            </div>
+            <div class="param-row" id="tempRow" style="display: none;">
+                <input type="number" id="temperature" value="0.7" step="0.1" min="0" max="2">
+                <span>0~2</span>
+            </div>
+            <!-- Top_p -->
+            <div class="checkbox-group">
+                <input type="checkbox" id="topPEnable">
+                <label>Top_p</label>
+            </div>
+            <div class="param-row" id="topPRow" style="display: none;">
+                <input type="number" id="topP" value="1.0" step="0.05" min="0" max="1">
+                <span>0~1</span>
+            </div>
+            <!-- Max tokens -->
+            <div class="checkbox-group">
+                <input type="checkbox" id="maxTokensEnable">
+                <label>Max tokens</label>
+            </div>
+            <div class="param-row" id="maxTokensRow" style="display: none;">
+                <input type="number" id="maxTokens" value="512" step="32" min="1" max="4096">
+                <span>1~4096</span>
+            </div>
+        </div>
+
+        <!-- 性能指标面板 -->
+        <div id="metricsPanelContainer">
+            <div class="metrics-panel" id="metricsPanel">
+                <div class="metrics-header">
+                    <h3><i class="fas fa-chart-simple"></i> 性能指标</h3>
+                    <button class="toggle-metrics-btn" id="hideMetricsBtn" title="隐藏性能指标区域"><i class="fas fa-eye-slash"></i></button>
+                </div>
+                <div class="metrics-grid" id="metricsGrid">
+                    <div class="metric-card"><div class="metric-label">TTFT</div><div class="metric-value" id="ttft">--<span class="metric-unit">ms</span></div></div>
+                    <div class="metric-card"><div class="metric-label">TPOT</div><div class="metric-value" id="tpot">--<span class="metric-unit">ms/token</span></div></div>
+                    <div class="metric-card"><div class="metric-label">吞吐量</div><div class="metric-value" id="throughput">--<span class="metric-unit">tokens/s</span></div></div>
+                    <div class="metric-card"><div class="metric-label">SLO满足率</div><div class="metric-value" id="sloRate">--<span class="metric-unit">%</span></div></div>
+                    <div class="metric-card"><div class="metric-label">KVCache复用率</div><div class="metric-value" id="kvCache">--<span class="metric-unit">%</span></div></div>
+                    <div class="metric-card"><div class="metric-label">Tokens (入/出)</div><div class="metric-value" id="tokensCount">-- / --</div></div>
+                </div>
+            </div>
+            <div id="showMetricsPlaceholder" style="display: none;" class="show-metrics-btn">
+                <i class="fas fa-chart-line"></i> METRICS
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+    // DOM 元素
+    const messagesContainer = document.getElementById('messagesContainer');
+    const messageInput = document.getElementById('messageInput');
+    const sendBtn = document.getElementById('sendBtn');
+    const clearBtn = document.getElementById('clearBtn');
+    const vllmUrlInput = document.getElementById('vllmUrl');
+    const modelNameInput = document.getElementById('modelName');
+    const modeSelect = document.getElementById('modeSelect');
+    const streamCheckbox = document.getElementById('streamCheckbox');
+    const ragCheckbox = document.getElementById('ragCheckbox');
+    const tempEnable = document.getElementById('tempEnable');
+    const topPEnable = document.getElementById('topPEnable');
+    const maxTokensEnable = document.getElementById('maxTokensEnable');
+    const temperatureInput = document.getElementById('temperature');
+    const topPInput = document.getElementById('topP');
+    const maxTokensInput = document.getElementById('maxTokens');
+    const tempRow = document.getElementById('tempRow');
+    const topPRow = document.getElementById('topPRow');
+    const maxTokensRow = document.getElementById('maxTokensRow');
+
+    // 指标显示元素
+    const ttftSpan = document.getElementById('ttft');
+    const tpotSpan = document.getElementById('tpot');
+    const throughputSpan = document.getElementById('throughput');
+    const sloRateSpan = document.getElementById('sloRate');
+    const kvCacheSpan = document.getElementById('kvCache');
+    const tokensCountSpan = document.getElementById('tokensCount');
+
+    // 性能指标面板元素
+    const metricsPanel = document.getElementById('metricsPanel');
+    const hideMetricsBtn = document.getElementById('hideMetricsBtn');
+    const showMetricsPlaceholder = document.getElementById('showMetricsPlaceholder');
+
+    // 状态
+    let userId = localStorage.getItem('userId') || 'user_' + Math.random().toString(36).substr(2, 9);
+    localStorage.setItem('userId', userId);
+    let isProcessing = false;
+    let currentStreamController = null;  // 用于取消流式连接
+
+    // 辅助：显示/隐藏参数行
+    function toggleParamRows() {
+        tempRow.style.display = tempEnable.checked ? 'flex' : 'none';
+        topPRow.style.display = topPEnable.checked ? 'flex' : 'none';
+        maxTokensRow.style.display = maxTokensEnable.checked ? 'flex' : 'none';
+    }
+    tempEnable.addEventListener('change', toggleParamRows);
+    topPEnable.addEventListener('change', toggleParamRows);
+    maxTokensEnable.addEventListener('change', toggleParamRows);
+    toggleParamRows();
+
+    // 性能指标区域隐藏/显示逻辑
+    function hideMetrics() {
+        metricsPanel.style.display = 'none';
+        showMetricsPlaceholder.style.display = 'block';
+    }
+    function showMetrics() {
+        metricsPanel.style.display = 'block';
+        showMetricsPlaceholder.style.display = 'none';
+    }
+    hideMetricsBtn.addEventListener('click', hideMetrics);
+    showMetricsPlaceholder.addEventListener('click', showMetrics);
+
+    // 获取当前配置
+    function getCurrentConfig() {
+        return {
+            vllm_url: vllmUrlInput.value.trim(),
+            model: modelNameInput.value.trim(),
+            mode: modeSelect.value,
+            stream: streamCheckbox.checked,
+            rag: ragCheckbox.checked,
+            temperature_enabled: tempEnable.checked,
+            temperature: parseFloat(temperatureInput.value),
+            top_p_enabled: topPEnable.checked,
+            top_p: parseFloat(topPInput.value),
+            max_tokens_enabled: maxTokensEnable.checked,
+            max_tokens: parseInt(maxTokensInput.value)
+        };
+    }
+
+    // 添加消息到界面
+    function addMessage(role, content, isError = false) {
+        const placeholder = document.getElementById('emptyPlaceholder');
+        if (placeholder) placeholder.style.display = 'none';
+
+        const messageDiv = document.createElement('div');
+        messageDiv.className = `message ${role === 'user' ? 'user' : (isError ? 'error' : 'assistant')}`;
+        const time = new Date().toLocaleTimeString();
+        messageDiv.innerHTML = `
+            <div class="message-header">
+                <i class="fas ${role === 'user' ? 'fa-user' : 'fa-robot'}"></i>
+                <span>${role === 'user' ? '您' : (isError ? '错误' : '助手')}</span>
+                <span style="margin-left: auto; font-size:0.65rem;">${time}</span>
+            </div>
+            <div class="message-content">${escapeHtml(content)}</div>
+        `;
+        messagesContainer.appendChild(messageDiv);
+        messagesContainer.scrollTop = messagesContainer.scrollHeight;
+    }
+
+    // 清除所有消息
+    async function clearHistory() {
+        if (!confirm('清空所有对话记录？')) return;
+        try {
+            await fetch('/api/clear_history', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ user_id: userId })
+            });
+            // 清空界面
+            while (messagesContainer.firstChild) messagesContainer.removeChild(messagesContainer.firstChild);
+            const emptyDiv = document.createElement('div');
+            emptyDiv.id = 'emptyPlaceholder';
+            emptyDiv.className = 'empty-history';
+            emptyDiv.innerHTML = '<i class="fas fa-robot" style="font-size: 2rem; margin-bottom: 0.5rem; display: block;"></i>发送消息开始对话';
+            messagesContainer.appendChild(emptyDiv);
+            // 重置指标显示
+            resetMetrics();
+        } catch (e) {
+            console.error('清空失败', e);
+        }
+    }
+    clearBtn.addEventListener('click', clearHistory);
+
+    // 重置指标为默认
+    function resetMetrics() {
+        ttftSpan.innerHTML = '--<span class="metric-unit">ms</span>';
+        tpotSpan.innerHTML = '--<span class="metric-unit">ms/token</span>';
+        throughputSpan.innerHTML = '--<span class="metric-unit">tokens/s</span>';
+        sloRateSpan.innerHTML = '--<span class="metric-unit">%</span>';
+        kvCacheSpan.innerHTML = '--<span class="metric-unit">%</span>';
+        tokensCountSpan.innerHTML = '-- / --';
+    }
+
+    function updateMetrics(metrics) {
+        if (!metrics) return;
+        ttftSpan.innerHTML = `${metrics.ttft_ms ?? '--'}<span class="metric-unit">ms</span>`;
+        tpotSpan.innerHTML = `${metrics.tpot_ms ?? '--'}<span class="metric-unit">ms/token</span>`;
+        throughputSpan.innerHTML = `${metrics.throughput_tps ?? '--'}<span class="metric-unit">tokens/s</span>`;
+        sloRateSpan.innerHTML = `${((metrics.slo_satisfaction_rate || 0) * 100).toFixed(1)}<span class="metric-unit">%</span>`;
+        kvCacheSpan.innerHTML = `${((metrics.kv_cache_reuse_rate || 0) * 100).toFixed(1)}<span class="metric-unit">%</span>`;
+        const inOut = `${metrics.input_tokens ?? 0} / ${metrics.output_tokens ?? 0}`;
+        tokensCountSpan.innerHTML = inOut;
+    }
+
+    // 发送消息
+    async function sendMessage() {
+        const message = messageInput.value.trim();
+        if (!message) return;
+        if (isProcessing) {
+            alert('正在处理中，请稍后');
+            return;
+        }
+
+        // 界面操作
+        addMessage('user', message);
+        messageInput.value = '';
+        messageInput.style.height = 'auto';
+        isProcessing = true;
+        sendBtn.disabled = true;
+        resetMetrics();
+
+        const config = getCurrentConfig();
+        // 显示临时 loading 指示器
+        const typingDiv = document.createElement('div');
+        typingDiv.className = 'typing-indicator';
+        typingDiv.id = 'typingIndicator';
+        typingDiv.innerHTML = '<div class="typing-dot"></div><div class="typing-dot"></div><div class="typing-dot"></div>';
+        messagesContainer.appendChild(typingDiv);
+        messagesContainer.scrollTop = messagesContainer.scrollHeight;
+
+        let fullResponse = '';
+        let currentAssistantMessage = null; // 用于流式更新
+
+        try {
+            if (config.stream) {
+                // 流式请求
+                const response = await fetch('/api/chat', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ message, user_id: userId, config })
+                });
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                const reader = response.body.getReader();
+                const decoder = new TextDecoder();
+
+                // 创建助手消息占位
+                const assistantDiv = document.createElement('div');
+                assistantDiv.className = 'message assistant';
+                assistantDiv.innerHTML = `<div class="message-header"><i class="fas fa-robot"></i><span>助手</span><span style="margin-left:auto;font-size:0.65rem;">${new Date().toLocaleTimeString()}</span></div><div class="message-content" id="streamContent"></div>`;
+                messagesContainer.appendChild(assistantDiv);
+                const contentSpan = assistantDiv.querySelector('.message-content');
+                messagesContainer.scrollTop = messagesContainer.scrollHeight;
+
+                let buffer = '';
+                while (true) {
+                    const { done, value } = await reader.read();
+                    if (done) break;
+                    buffer += decoder.decode(value, { stream: true });
+                    const lines = buffer.split('\n');
+                    buffer = lines.pop(); // 保留不完整的行
+                    for (const line of lines) {
+                        if (line.trim().startsWith('data:')) {
+                            const dataStr = line.replace(/^data:\s*/, '').trim();
+                            if (dataStr === '[DONE]') continue;
+                            try {
+                                const data = JSON.parse(dataStr);
+                                if (data.type === 'chunk') {
+                                    fullResponse += data.content;
+                                    contentSpan.innerHTML = escapeHtml(fullResponse);
+                                    messagesContainer.scrollTop = messagesContainer.scrollHeight;
+                                } else if (data.type === 'metrics') {
+                                    updateMetrics(data.metrics);
+                                } else if (data.type === 'error') {
+                                    throw new Error(data.content);
+                                }
+                            } catch (e) {
+                                console.warn('解析 SSE 失败', e);
+                            }
+                        }
+                    }
+                }
+                // 移除 typing 指示器
+                const typingElem = document.getElementById('typingIndicator');
+                if (typingElem) typingElem.remove();
+                if (fullResponse) {
+                    // 已经显示内容，无需额外添加
+                }
+            } else {
+                // 非流式
+                const response = await fetch('/api/chat', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ message, user_id: userId, config })
+                });
+                const data = await response.json();
+                if (!response.ok) throw new Error(data.detail || '请求失败');
+                fullResponse = data.response;
+                addMessage('assistant', fullResponse);
+                if (data.metrics) updateMetrics(data.metrics);
+            }
+        } catch (err) {
+            console.error(err);
+            addMessage('assistant', `请求出错: ${err.message}`, true);
+        } finally {
+            const typingElem = document.getElementById('typingIndicator');
+            if (typingElem) typingElem.remove();
+            isProcessing = false;
+            sendBtn.disabled = false;
+            messageInput.focus();
+        }
+    }
+
+    // 回车发送
+    messageInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.shiftKey) {
+            e.preventDefault();
+            sendMessage();
+        }
+    });
+    sendBtn.addEventListener('click', sendMessage);
+
+    // 加载历史（简单加载最近5条）
+    async function loadHistory() {
+        try {
+            const res = await fetch(`/api/history?user_id=${userId}`);
+            const data = await res.json();
+            const history = data.history || [];
+            if (history.length) {
+                const placeholder = document.getElementById('emptyPlaceholder');
+                if (placeholder) placeholder.remove();
+                for (const msg of history) {
+                    const role = msg.role === 'user' ? 'user' : 'assistant';
+                    addMessage(role, msg.content);
+                }
+            }
+        } catch (e) {
+            console.warn('加载历史失败', e);
+        }
+    }
+    loadHistory();
+
+    function escapeHtml(text) {
+        const div = document.createElement('div');
+        div.textContent = text;
+        return div.innerHTML;
+    }
+</script>
+</body>
+</html>

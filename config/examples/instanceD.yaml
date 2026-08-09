@@ -1,0 +1,32 @@
+instance:
+  host: "0.0.0.0"                # 本服务监听 IP
+  port: 7002                     # 本服务监听端口
+  vllm_ip: "172.18.0.170"        # vLLM 实例 IP（mock 模式下无效）
+  vllm_port: 9002                # vLLM 实例端口（mock 模式下无效）
+  mock_enabled: false             # 是否启用 mock 模式
+  mock_compute_load_min: 0.1     # mock 计算负载随机范围（0~1）
+  mock_compute_load_max: 0.8
+  mock_nic_load_min: 0.2
+  mock_nic_load_max: 0.9
+  mock_nic_bandwidth_min: 100    # Mbps
+  mock_nic_bandwidth_max: 1000
+
+target_pool:
+  host: "0.0.0.0"              # 目标池代理（prefill 或 decode）的 IP
+  port: 8002                     # 目标池代理的端口
+  pool_type: "decode"           # "prefill" 或 "decode"
+
+heartbeat:
+  collect_interval: 1          # 采集指标间隔（秒）
+  report_interval: 1           # 上报状态间隔（秒）
+  deregister_retry: 3            # 连续上报失败次数后重新注册
+  register_retry_interval: 5     # 注册失败重试间隔（秒）
+
+vllm:
+  quiescent_throughput: 15000   # 静息吞吐量（tokens/s），用于计算负载指数（real 模式）
+  sample_interval: 0.1             # vLLM 指标采样间隔（秒）
+  window_size: 3.0                 # 吞吐量滑动窗口（秒）
+  timeout: 2                       # 请求 vLLM 超时（秒）
+
+network:
+  sample_interval: 0.1             # 网络采样间隔（秒）

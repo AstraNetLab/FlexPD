@@ -1,0 +1,28 @@
+decode:
+  host: "0.0.0.0"
+  port: 8002
+
+controller:
+  host: "0.0.0.0"          # 实际部署时修改
+  port: 50052
+
+pool:
+  pool_type: "decode"
+  flops: 100.0               # TFLOPS
+  mem_bw: 500.0              # GB/s
+  model_name: "DeepSeek-R1-Distill-Qwen-7B"
+  region: 1
+
+heartbeat:
+  report_interval: 1         # 上报状态间隔（秒）
+  deregister_retry: 10        # 上报失败连续重试次数后重新注册
+  heartbeat_timeout: 120      # 实例保活超时（秒）
+  check_interval: 120          # 保活检查间隔（秒）
+
+scheduler:
+  default_algorithm: "random_round_robin"
+
+task:
+  store_max: 1000000
+logging:
+  level: "INFO"
