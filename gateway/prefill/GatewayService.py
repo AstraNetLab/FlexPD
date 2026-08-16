@@ -349,12 +349,25 @@ async def handle_request(raw_request: Request, endpoint_type: str):
         if not user_ip:
             user_ip = raw_request.client.host if raw_request.client else "unknown"
 
-        # 3. 查询目标 decode 池（从控制器）
+        # 3. 尝试从请求头获取 decode 目标地址（由用户网关透传控制器调度结果）
         config = raw_request.app.state.config
         controller_url = f"http://{config.controller.host}:{config.controller.port}"
         target_decode = None
         task_id = None
-        if identifier_hex:
+        decode_ip_hdr = headers.get("x-decode-ip")
+        decode_port_hdr = headers.get("x-decode-port")
+        if decode_ip_hdr and decode_port_hdr:
+            try:
+                target_decode = (decode_ip_hdr, int(decode_port_hdr))
+                task_id_hdr = headers.get("x-task-id")
+                if task_id_hdr:
+                    task_id = int(task_id_hdr)
+                logger.info(f"Got decode target from header: {target_decode[0]}:{target_decode[1]}")
+            except (ValueError, TypeError):
+                logger.warning("Invalid decode port in header, falling back to controller query")
+
+        # 如果请求头中没有 decode 地址，尝试从控制器查询
+        if not target_decode and identifier_hex:
             dest = await query_task_destination(controller_url, identifier_hex, user_ip)
             if dest:
                 # 返回 (prefill_ip, prefill_port, decode_ip, decode_port)
@@ -422,6 +435,12 @@ async def handle_request(raw_request: Request, endpoint_type: str):
         # 实际 body 长度不匹配，导致下游按错误长度读取而触发 JSON decode error
         prefill_headers.pop("content-length", None)
         prefill_headers.pop("content-type", None)
+        # 剥离用户网关透传的地址头，发给 vLLM 的请求不需要这些
+        prefill_headers.pop("x-decode-ip", None)
+        prefill_headers.pop("x-decode-port", None)
+        prefill_headers.pop("x-prefill-ip", None)
+        prefill_headers.pop("x-prefill-port", None)
+        prefill_headers.pop("x-task-id", None)
         prefill_headers["x-request-id"] = "nixl-"+str(task_id)
         prefill_headers["x-identifier"] = identifier_hex or ""
         prefill_headers["x-user-ip"] = user_ip

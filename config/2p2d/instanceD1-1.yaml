@@ -1,0 +1,33 @@
+# 2P2D 配置 - Decode 池 1 的 D 实例 1（共 2 个，GPU 1）
+instance:
+  host: "0.0.0.0"
+  port: 7002
+  vllm_ip: "172.18.0.170"
+  vllm_port: 9002
+  mock_enabled: false
+  mock_compute_load_min: 0.1
+  mock_compute_load_max: 0.8
+  mock_nic_load_min: 0.2
+  mock_nic_load_max: 0.9
+  mock_nic_bandwidth_min: 100
+  mock_nic_bandwidth_max: 1000
+
+target_pool:
+  host: "0.0.0.0"
+  port: 8002                     # 对应 gatewayD1.yaml
+  pool_type: "decode"
+
+heartbeat:
+  collect_interval: 1
+  report_interval: 1
+  deregister_retry: 3
+  register_retry_interval: 5
+
+vllm:
+  quiescent_throughput: 15000
+  sample_interval: 0.1
+  window_size: 3.0
+  timeout: 2
+
+network:
+  sample_interval: 0.1

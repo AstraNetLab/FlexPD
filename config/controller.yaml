@@ -3,7 +3,139 @@ controller:
   port: 50052
 
 scheduler:
-  default_algorithm: "random_round_robin"   # 算法模块名
+  default_algorithm: "drl"                 # 算法模块名："drl"=DRL调度器, "random_round_robin"=随机轮询（对比基线）
+
+  # ============================================================
+  # DRL 调度器配置（仅当 default_algorithm = "drl" 时生效）
+  # 调整超参数只需修改此 yaml 即可，无需改动 Python 代码
+  # ============================================================
+  drl:
+    # -------------------- 模型结构 --------------------
+    # PDMatchingModel 是一个 MLP，对每个 (prefill, decode) 配对输出 1 个分数
+    model_path: "controller/scheduler/drl/outputs/model.pt"
+    # 所有训练产物（model.pt, train.log, analysis.log, epsilon/reward/loss_data.csv, training_curves.png）
+    # 统一保存在 model_path 的同目录（即 controller/scheduler/drl/outputs/），避免和源代码混杂
+    #   - 相对路径基于【项目根目录】解析（不是启动目录），不会错位到 entrypoints/
+    #   - 训练模式（train_mode=true）加载失败时用随机初始化，训练中定期覆盖保存
+    #   - 推理模式（train_mode=false）加载失败时用随机初始化（不建议，效果会差）
+    hidden_dims: [128, 256, 128]
+    # MLP 隐藏层维度列表，列表长度 = 隐藏层数
+    #   - 大模型：[256, 512, 256]（参数多，适合数据量大时）
+    #   - 默认：[128, 256, 128]（适中，不容易过拟合）
+    #   - 小模型：[64, 64]（参数少，收敛快但表达能力弱）
+    dropout: 0.0
+    # MLP 每个隐藏层后的 Dropout 比率，防止过拟合
+    #   - 推荐 0.0（训练初期数据少时）→ 0.2~0.3（数据>5000条后，有过拟合趋势时）
+
+    # ---------- 输入特征维度（总和=9，一般不需要修改）----------
+    p_feat_dim: 3        # Prefill 池特征维度：[FLOPS排名, 负载0-1, 区域匹配0/1]
+    d_feat_dim: 3        # Decode 池特征维度：[MEMBW排名, 负载0-1, 区域匹配0/1]
+    net_feat_dim: 2      # 网络配对特征维度：[延迟排名, 带宽排名]
+    req_feat_dim: 1      # 请求特征维度：[复杂度排名（最近N个请求间）]
+
+    # ---------- 输出目录 ----------
+    plot_dir: ""
+    # 训练曲线图 / CSV / 分析日志保存目录
+    #   - 留空("")：与 model_path 同目录（controller/scheduler/drl/outputs/），推荐
+    #   - 指定路径例："results/drl_plots"（相对项目根目录，或绝对路径）
+
+    # -------------------- 训练总开关 --------------------
+    train_mode: true
+    # true  = 训练模式：后台线程采样训练 + epsilon 探索衰减
+    #         （初次训练 / 新数据集调优用）
+    # false = 推理模式：仅用已训练模型推理，不探索（epsilon=0），不更新参数
+    #         （训练完成后部署用，推荐配合 "train_mode=false + 已训练好 model.pt"）
+
+    # -------------------- 训练触发条件（双触发 + 多步会话）--------------------
+    # trainer 线程每秒轮询，触发条件（任一满足 + buffer>=batch_size）：
+    #   - 数据量触发（主）：收到 >= train_trigger_interval 个新 reward
+    #   - 时间兜底：距上次训练 >= train_interval 秒 且 buffer >= min_batch_size
+    # 每次触发执行一次训练会话，做 train_steps_per_session 步梯度更新。
+    train_trigger_interval: 64
+    # 数据量触发阈值：每收到 N 个新 reward 触发一次训练会话（主条件）
+    train_steps_per_session: 10
+    # 每次训练会话做 K 步梯度更新（每步采 1 batch 做 backward+step），提升数据利用率
+    train_interval: 60.0
+    # 时间兜底间隔（秒）：低 QPS 时 reward 来得慢，超过此时间也会触发一次训练
+    min_batch_size: 64
+    # 缓冲区最小样本数（时间兜底触发时额外检查；buffer < batch_size 时一律不训练）
+    #   - 一般 = batch_size（推荐）
+    #   - 数据少时可设为 batch_size/2，但方差会变大
+    buffer_capacity: 10000
+    # 经验回放缓冲区最大容量（FIFO 覆盖最旧样本）
+    #   - 小容量(2000)：学得快但容易遗忘历史策略
+    #   - 大容量(10000~50000)：策略更稳定但收敛稍慢
+    #   - 推荐 10000，够用且内存压力不大（1w 条 transition ~ 几十MB）
+
+    # -------------------- DQN 训练超参 --------------------
+    batch_size: 64
+    # 每次训练从 buffer 采样的样本数
+    #   - 小 batch(32)：梯度噪声大，泛化可能更好，但收敛不稳
+    #   - 默认 batch(64)：平衡
+    #   - 大 batch(128/256)：梯度稳定，但每次训练更慢、数据效率低
+    learning_rate: 0.0001
+    # AdamW 学习率
+    #   - 默认 1e-4（推荐起步值）
+    #   - 训练初期 loss 震荡大 → 调小到 5e-5
+    #   - 训练后期 reward 不再上升 → 调小到 1e-5 细调
+    #   - 训练初期 reward 完全不动 → 调大到 5e-4 试一下
+    gamma: 0.95
+    # Q 学习折扣因子（未来 reward 的现值权重）
+    #   - 调度是单次决策问题（episode length=1），gamma 影响较小
+    #   - 推荐 0.95，允许 next_state（下一请求状态）有弱信号
+    #   - 如果完全只看即时 reward，可设 0.99 或 0.9 差别不大
+    target_update_freq: 100
+    # 每经过 N 步训练，把当前网络权重复制到 target 网络
+    #   - target 网络用于计算目标 Q 值，防止训练发散
+    #   - 小值(20~50)：target 更新快，收敛快但可能不稳
+    #   - 默认 100：稳定
+    #   - 大值(200+)：更稳，但初期学习慢
+
+    # -------------------- epsilon-greedy 探索 --------------------
+    epsilon: 0.3
+    # 初始探索率：调度时有 epsilon 概率随机选配对，其余用模型
+    #   - 高探索(0.5~0.8)：数据初期更全面，适合完全没有预训练模型时
+    #   - 默认 0.3：已有部分合理性（模型随机初始化下配对特征也有一定区分度）
+    #   - 低探索(0.1)：训练基本完成后继续收集少量数据微调
+    epsilon_min: 0.05
+    # 探索率下限（衰减到这里就不再减小）
+    #   - 推荐 0.05（始终保留 5% 探索，防止陷入局部最优）
+    #   - 纯推理（train_mode=false）会强制设为 0
+    epsilon_decay: 0.995
+    # 每次调度（每次新请求）时的 epsilon 衰减系数（乘法）
+    #   - 公式：new_eps = max(epsilon_min, eps * epsilon_decay)
+    #   - 0.995：约 600 条请求后从 0.3 → 0.05
+    #   - 0.999：约 6000 条请求后衰减，探索更久
+    #   - 0.990：约 300 条请求后衰减，快速收敛到纯策略
+
+    # -------------------- Reward 设计 --------------------
+    reward_mode: "linear"
+    # "linear"：分段线性（默认，推荐）
+    #   - ratio ≤ 1: reward=1.0（满足SLO满分）
+    #   - 1 < ratio < 2: reward=2-ratio（线性递减，梯度=-1）
+    #   - ratio ≥ 2: reward=0.0（严重超时零分）
+    # "exp"：指数衰减（原方案，供对比）
+    #   - ratio ≤ 1: reward=1.0
+    #   - ratio > 1: reward=exp(-2*(ratio-1))（远离SLO时梯度变小）
+    ttft_slo_ms: 1500.0
+    # TTFT SLO 阈值（毫秒），1500 = 1.5 秒
+    tpot_slo_ms: 50.0
+    # TPOT SLO 阈值（毫秒），50 = 每 token 50ms（20 tok/s 即高吞吐）
+    ttft_weight: 0.7
+    # TTFT 在总 reward 中的权重（TTFT更影响首字体验，设大一些）
+    tpot_weight: 0.3
+    # TPOT 在总 reward 中的权重（应满足 ttft_weight + tpot_weight = 1）
+    pending_timeout: 300.0
+    # (state, action) 等待 reward 的超时秒数，超时则丢弃此样本
+    #   - 如果压测请求有超时/失败超过 5 分钟的，需要这里调大
+    #   - 一般 300s 足够，防止内存因等待 reward 累积无限增长
+
+    # -------------------- State 构造 --------------------
+    recent_request_window: 50
+    # 缓存最近 N 个请求的复杂度（input_len / TTFT_SLO），用于计算请求排名
+    #   - 太小(<20)：排名不稳定，噪声大
+    #   - 默认 50：稳定又能反映近期负载变化
+    #   - 太大(200+)：排名对突发流量不敏感
 
 task:
   id_max: 1000000                          # 任务ID上限，超出后从0回绕

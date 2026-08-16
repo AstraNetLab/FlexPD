@@ -74,6 +74,19 @@ async def get_or_build_identifier(
     identifier_hex = request.headers.get("X-Identifier")
     actual_user_ip = request.headers.get("X-User-IP")
 
+    # 从请求头解析 region（可选，指定则覆盖原 IP 推断逻辑）
+    header_region = request.headers.get("X-Region")
+    region: Optional[int] = None
+    if header_region:
+        try:
+            region = int(header_region)
+            if not (0 <= region <= 63):
+                logging.warning(f"Invalid X-Region={header_region}, fallback to IP-based")
+                region = None
+        except ValueError:
+            logging.warning(f"Non-integer X-Region={header_region}, fallback to IP-based")
+            region = None
+
     # 2. 若标识缺失，从请求体中提取参数并构建
     if not identifier_hex:
         logging.warning("Request missing Identifier header, building from request body")
@@ -132,6 +145,7 @@ async def get_or_build_identifier(
             expected_len=expected_len,  # 0 表示未设置，标识中 output_idx = 0
             user_ip=actual_user_ip,
             session_id=current_sid,
+            region=region,
             model_map=MODEL_MAP,
             ttft_map=TTFT_MAP,
             tpot_map=TPOT_MAP,
@@ -140,6 +154,7 @@ async def get_or_build_identifier(
         logging.info(
             f"Built identifier: model={model_name}, task={task_type}, "
             f"input_len={input_len}, expected_len={expected_len}, "
+            f"region={region if region is not None else '(from IP)'}, "
             f"session_id=0x{current_sid:08X}"
         )
 
@@ -152,8 +167,10 @@ async def get_or_build_identifier(
 
 
 # ---------- 查询调度器（封装，从配置中获取URL） ----------
-async def query_next_hop(identifier_hex: str, user_ip: str, config) -> Tuple[str, int]:
-    """从配置中获取 scheduler_url 并查询目标地址。"""
+async def query_next_hop(identifier_hex: str, user_ip: str, config) -> Tuple[str, int, str, int, int]:
+    """从配置中获取 scheduler_url 并查询目标地址。
+    返回 (prefill_ip, prefill_port, decode_ip, decode_port, task_id)
+    """
     scheduler_ip = config.scheduler.host
     scheduler_port = config.scheduler.port
     scheduler_url = f"http://{scheduler_ip}:{scheduler_port}/v1/route"
@@ -182,7 +199,9 @@ async def handle_completion_request(raw_request: Request, endpoint_type: str):
         )
 
         # 4. 向调度器查询目标地址
-        target_ip, target_port = await query_next_hop(identifier_hex, user_ip, config)
+        target_ip, target_port, decode_ip, decode_port, task_id = await query_next_hop(
+            identifier_hex, user_ip, config
+        )
         target_url = f"http://{target_ip}:{target_port}/v1/{endpoint_type}"
         logging.info(f"Routing to {target_url} (identifier: {identifier_hex[:16]}...)")
 
@@ -191,6 +210,19 @@ async def handle_completion_request(raw_request: Request, endpoint_type: str):
             "X-Identifier": identifier_hex,
             "X-User-IP": user_ip,
         }
+        # 将控制器返回的 prefill/decode 地址和 task_id 放入请求头，
+        # 供 prefill 网关直接使用，避免二次查询控制器
+        if decode_ip and decode_port:
+            extra_headers["X-Decode-IP"] = str(decode_ip)
+            extra_headers["X-Decode-Port"] = str(decode_port)
+        if target_ip and target_port:
+            extra_headers["X-Prefill-IP"] = str(target_ip)
+            extra_headers["X-Prefill-Port"] = str(target_port)
+        if task_id is not None:
+            extra_headers["X-Task-Id"] = str(task_id)
+        # X-Region 仅在 UserGateway 本地构建标识符时使用（覆盖 loc1 逻辑），
+        # 绝不透传到下游 pool gateway / vLLM。显式移除，防止误加入。
+        extra_headers.pop("X-Region", None)
 
         # 6. 解析请求体为JSON（用于forward_request）
         try:

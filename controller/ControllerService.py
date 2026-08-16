@@ -35,6 +35,20 @@ async def lifespan(app: FastAPI):
     scheduler = Scheduler(store, config.scheduler.default_algorithm)
     app.state.scheduler = scheduler
 
+    # 3.5 如果使用 DRL 调度器，注入 Store 与配置
+    app.state.drl_enabled = False
+    if config.scheduler.default_algorithm == "drl":
+        try:
+            from controller.scheduler.drl import configure as drl_configure
+            from controller.scheduler.drl.config import DRLConfig
+            drl_dict = config.scheduler.get('drl', {})
+            drl_config = DRLConfig.from_dict(drl_dict)
+            drl_configure(store, drl_config)
+            app.state.drl_enabled = True
+            logging.info("DRL scheduler configured")
+        except Exception as e:
+            logging.error(f"Failed to configure DRL scheduler: {e}")
+
     # 4. 任务ID计数器（回绕循环）
     app.state.task_counter = 0
     app.state.task_counter_lock = asyncio.Lock()
@@ -63,6 +77,13 @@ async def lifespan(app: FastAPI):
 
     logging.info("Controller started")
     yield
+    # DRL 训练线程关闭
+    if app.state.drl_enabled:
+        try:
+            from controller.scheduler.drl import shutdown as drl_shutdown
+            drl_shutdown()
+        except Exception as e:
+            logging.error(f"DRL shutdown error: {e}")
     app.state.heartbeat_task.cancel()
     logging.info("Controller shutting down")
 
@@ -335,4 +356,32 @@ async def query_task(request: Request):
         raise
     except Exception as e:
         logging.exception("Task query error")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# ============================================================
+# DRL Reward 端点：接收 client 推送的 TTFT/TPOT 反馈
+# ============================================================
+@app.post("/v1/drl/reward")
+async def drl_reward(request: Request):
+    if not app.state.drl_enabled:
+        raise HTTPException(status_code=404, detail="DRL scheduler not enabled")
+    try:
+        data = await request.json()
+        user_ip = data.get("user_ip")
+        ttft = data.get("ttft")
+        tpot = data.get("tpot")
+        if not user_ip or ttft is None or tpot is None:
+            raise HTTPException(status_code=400, detail="Missing user_ip, ttft or tpot")
+
+        scheduler: Scheduler = app.state.scheduler
+        if hasattr(scheduler.algorithm, 'receive_reward'):
+            await scheduler.algorithm.receive_reward(user_ip, float(ttft), float(tpot))
+            return JSONResponse({"status": "ok"})
+        else:
+            raise HTTPException(status_code=500, detail="Algorithm does not support receive_reward")
+    except HTTPException:
+        raise
+    except Exception as e:
+        logging.exception("DRL reward error")
         raise HTTPException(status_code=500, detail=str(e))

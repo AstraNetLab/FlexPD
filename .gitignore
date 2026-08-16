@@ -1,0 +1,12 @@
+# Python 缓存文件
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# 其他常见忽略（可选）
+.env
+.venv/
+venv/
+*.log
+.DS_Store

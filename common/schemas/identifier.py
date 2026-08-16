@@ -157,6 +157,7 @@ class InferenceIdentifier:
         session_id: int,
         ttft_ms: int = 1500,
         tpot_ms: int = 40,
+        region: Optional[int] = None,   # 1~63，指定后覆盖原 IP 推断的 loc1；None 则走原逻辑
         model_map: Optional[Dict[str, tuple]] = None,
         ttft_map: Optional[Dict[int, int]] = None,
         tpot_map: Optional[Dict[int, int]] = None,
@@ -164,6 +165,12 @@ class InferenceIdentifier:
         """
         从语义参数构建标识类实例。
         映射表可外部传入，若不传则使用默认配置。
+
+        参数 region:
+          - 指定 region（1~63，为保证与 pool.region 对齐，1~63 合法）：
+            标识符的 loc1 字段会被强制设为 region 值，
+            state_builder 用 `task.identifier.loc1 == pool.region` 判断同区域亲和
+          - 为 None（默认）：region 保持原有逻辑，按 user_ip 推导 loc1
         """
         model_map = model_map or MODEL_MAP
         ttft_map = ttft_map or TTFT_MAP
@@ -183,6 +190,12 @@ class InferenceIdentifier:
         ip_int = (parts[0] << 24) | (parts[1] << 16) | (parts[2] << 8) | parts[3]
         loc1 = (ip_int >> 16) & 0x3F
         loc2 = (ip_int & 0xFFFF) & 0x3FF
+
+        # 手动指定 region 优先：直接覆盖 loc1
+        if region is not None:
+            if not (0 <= region <= 63):
+                raise ValueError(f"region={region} out of range [0, 63]")
+            loc1 = int(region)
 
         return cls(
             model_series=series,

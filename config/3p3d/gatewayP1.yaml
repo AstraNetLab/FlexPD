@@ -1,0 +1,34 @@
+# 3P3D 分布式配置 - Prefill 池 1 网关（运行在 166 机器，3090，region=1）
+# 池 ID: 1，1 个 P 实例，GPU 0
+prefill:
+  host: "0.0.0.0"
+  port: 8001
+
+controller:
+  host: "172.18.0.170"        # Controller 在 170 机器
+  port: 50052
+
+pool:
+  pool_type: "prefill"
+  flops: 80.0                 # TFLOPS（3090 算力较低）
+  mem_bw: 400.0               # GB/s（3090 内存带宽较低）
+  model_name: "DeepSeek-R1-Distill-Qwen-7B"
+  region: 1                   # 166 机器：region=1
+
+heartbeat:
+  report_interval: 1
+  deregister_retry: 10
+  heartbeat_timeout: 120
+  check_interval: 120
+
+latency:
+  update_interval: 60
+  request_timeout: 5
+
+scheduler:
+  default_algorithm: "random_round_robin"
+
+task:
+  store_max: 1000000
+logging:
+  level: "INFO"

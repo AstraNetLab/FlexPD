@@ -1,0 +1,30 @@
+# 3P3D 分布式配置 - Decode 池 1 网关（运行在 167 机器，3090，region=1）
+# 池 ID: 201，1 个 D 实例，GPU 0
+decode:
+  host: "0.0.0.0"
+  port: 8002
+
+controller:
+  host: "172.18.0.170"        # Controller 在 170 机器
+  port: 50052
+
+pool:
+  pool_type: "decode"
+  flops: 80.0                 # TFLOPS（3090 算力较低）
+  mem_bw: 400.0               # GB/s（3090 内存带宽较低）
+  model_name: "DeepSeek-R1-Distill-Qwen-7B"
+  region: 2                   # 167 机器：region=2
+
+heartbeat:
+  report_interval: 1
+  deregister_retry: 10
+  heartbeat_timeout: 120
+  check_interval: 120
+
+scheduler:
+  default_algorithm: "random_round_robin"
+
+task:
+  store_max: 1000000
+logging:
+  level: "INFO"
