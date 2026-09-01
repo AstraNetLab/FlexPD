@@ -81,9 +81,11 @@ async def lifespan(app: FastAPI):
             await asyncio.sleep(collect_interval)
             metrics = collector.collect()
             await store.update_load(
-                compute_load=metrics['compute_load'],
-                nic_load=metrics['nic_load'],
-                nic_bandwidth=metrics['nic_bandwidth']
+                prompt_tps=metrics['prompt_tps'],
+                gen_tps=metrics['gen_tps'],
+                kv_cache_usage=metrics['kv_cache_usage'],
+                running_reqs=metrics['running_reqs'],
+                waiting_reqs=metrics['waiting_reqs']
             )
             logger.debug(f"Collected metrics: {metrics}")
 
@@ -101,15 +103,17 @@ async def lifespan(app: FastAPI):
             current_status = await store.get_status()
             if not current_status or not current_status.registered:
                 continue
-            # 获取最新指标（直接从存储读）
+            # 获取最新指标（直接从存储读），上报原始指标给网关聚合
             ok = await report_status_to_pool(
                 pool_url=pool_url,
                 instance_id=current_status.instance_id,
                 ip=reg_ip,
                 port=reg_port,
-                compute_load=current_status.compute_load,
-                nic_load=current_status.nic_load,
-                nic_bandwidth=current_status.nic_bandwidth
+                prompt_tps=current_status.prompt_tps,
+                gen_tps=current_status.gen_tps,
+                kv_cache_usage=current_status.kv_cache_usage,
+                running_reqs=current_status.running_reqs,
+                waiting_reqs=current_status.waiting_reqs
             )
             if ok:
                 fail_count = 0

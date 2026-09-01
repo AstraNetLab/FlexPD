@@ -10,16 +10,25 @@ controller:
 
 pool:
   pool_type: "decode"
+  advertise_host: "172.18.0.169"  # 注册到控制器的对外可达 IP（本机真实 IP）
   flops: 160.0                # TFLOPS（5090 算力较高）
   mem_bw: 800.0               # GB/s（5090 内存带宽较高）
   model_name: "DeepSeek-R1-Distill-Qwen-7B"
   region: 3                   # 169 机器：region=3
 
 heartbeat:
-  report_interval: 1
+  report_interval: 0.1
   deregister_retry: 10
   heartbeat_timeout: 120
   check_interval: 120
+
+# 网关侧 NIC 指标感知（替代原实例上报聚合）
+network:
+  sample_interval: 0.05            # 网卡采样窗口（秒）
+
+# decode compute_load 归一化参考值：最大并发请求数 × 实例数
+vllm:
+  max_decode_req_num: 128           # 请求数归一化参考值（默认 128）
 
 scheduler:
   default_algorithm: "random_round_robin"

@@ -1,0 +1,61 @@
+# 3P3D 分布式配置 - 控制器（运行在 170 机器，端口 50052）
+controller:
+  host: "0.0.0.0"
+  port: 50052
+
+scheduler:
+  default_algorithm: "cb"
+
+  cb:
+    model_path: "controller/scheduler/cb/outputs/model.pt"
+    hidden_dims: [128, 256, 128]
+    dropout: 0.0
+
+    p_feat_dim: 3
+    d_feat_dim: 3
+    net_feat_dim: 2
+    req_feat_dim: 1
+
+    train_mode: true
+
+    learning_rate: 0.001
+    batch_size: 64
+    grad_clip: 1.0
+
+    train_trigger_interval: 64
+    train_steps_per_session: 5
+    train_interval: 30.0
+
+    # ========== 阶梯同步频率 ==========
+    inference_sync_freq: 80          # 每 3 次训练会话同步一次推理模型
+                                    # 设为 1 则每次同步（平滑曲线）
+                                    # 设为 3~5 则产生明显的阶梯跳跃
+
+    epsilon_start: 0.5
+    epsilon_end: 0.05
+    epsilon_decay: 10000
+
+    ttft_slo_ms: 1500.0
+    tpot_slo_ms: 50.0
+    ttft_weight: 0.7
+    tpot_weight: 0.2
+    pso_reward_weight: 0.35
+    recent_request_window: 50
+    pending_timeout: 300.0
+
+    max_pending_actions: 200
+
+    plot_frequency: 1
+    snapshot_frequency: 200
+
+task:
+  id_max: 1000000
+  store_max: 1000000
+
+pool:
+  heartbeat_timeout: 120
+  check_interval: 120
+  id_start_prefill: 1
+  id_start_decode: 201
+logging:
+  level: "INFO"

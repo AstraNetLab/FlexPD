@@ -4,7 +4,7 @@ controller:
   port: 50052
 
 scheduler:
-  default_algorithm: "drl"                 # 算法模块名："drl"=DRL调度器, "random_round_robin"=随机轮询（对比基线）
+  default_algorithm: "random_round_robin"                 # 算法模块名："drl"=DRL调度器, "random_round_robin"=随机轮询（对比基线）
 
   # ============================================================
   # DRL 调度器配置（仅当 default_algorithm = "drl" 时生效）

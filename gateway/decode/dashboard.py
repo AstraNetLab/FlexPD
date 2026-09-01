@@ -69,7 +69,7 @@ canvas { border:1px solid var(--border); border-radius:4px; background: var(--ch
 
 <h2>实例状态表 (Instances)</h2>
 <table>
-  <thead><tr><th>Instance ID</th><th>IP</th><th>Port</th><th>计算负载</th><th>网卡负载</th><th>网卡带宽</th><th>状态</th></tr></thead>
+  <thead><tr><th>Instance ID</th><th>IP</th><th>Port</th><th>输入吞吐(tokens/s)</th><th>KV缓存(%)</th><th>请求(R/W)</th><th>状态</th></tr></thead>
   <tbody id="instances-body"></tbody>
 </table>
 
@@ -104,7 +104,7 @@ function fmtTime(ts) {
   return new Date(ts * 1000).toLocaleTimeString('zh-CN');
 }
 function fmtPct(v) { return (v * 100).toFixed(1) + '%'; }
-function fmtBw(v) { return v.toFixed(2) + ' Mbps'; }
+function fmtNum(v, d) { d = d == null ? 1 : d; return (v == null ? 0 : v).toFixed(d); }
 function shortHex(h, n) { n = n || 20; return h ? h.substring(0, n) + '...' : '-'; }
 
 // ---- 主题切换 ----
@@ -173,11 +173,11 @@ async function loadInstances() {
     data.instances.forEach(function(i) {
       var r = body.insertRow(); r.className = 'data-row';
       var st = i.alive ? '<span class="alive">在线</span>' : '<span class="dead">离线</span>';
-      r.innerHTML = '<td class="clickable">' + i.instance_id + '</td><td>' + i.ip + '</td><td>' + i.port + '</td><td>' + fmtPct(i.compute_load) + '</td><td>' + fmtPct(i.nic_load) + '</td><td>' + fmtBw(i.nic_bandwidth) + '</td><td>' + st + '</td>';
+      r.innerHTML = '<td class="clickable">' + i.instance_id + '</td><td>' + i.ip + '</td><td>' + i.port + '</td><td>' + fmtNum(i.prompt_tps, 1) + '</td><td>' + fmtNum(i.kv_cache_usage, 1) + '</td><td>' + (i.running_reqs|0) + '/' + (i.waiting_reqs|0) + '</td><td>' + st + '</td>';
       var dr = body.insertRow(); dr.className = 'detail-row' + (openSet.has(String(i.instance_id))?' open':''); dr.dataset.iid = i.instance_id;
       var dc = dr.insertCell(); dc.colSpan = 7;
       dc.innerHTML = '<div><strong>Instance ' + i.instance_id + ' (' + i.ip + ':' + i.port + ')</strong></div>' +
-        '<div style="margin-top:6px">计算负载: ' + fmtPct(i.compute_load) + ' | 网卡负载: ' + fmtPct(i.nic_load) + ' | 网卡带宽: ' + fmtBw(i.nic_bandwidth) + '</div>' +
+        '<div style="margin-top:6px">输入吞吐: ' + fmtNum(i.prompt_tps, 1) + ' tokens/s | 输出吞吐: ' + fmtNum(i.gen_tps, 1) + ' tokens/s | KV缓存: ' + fmtNum(i.kv_cache_usage, 1) + '% | 请求(r/w): ' + (i.running_reqs|0) + '/' + (i.waiting_reqs|0) + '</div>' +
         '<div>最后心跳: ' + fmtTime(i.last_heartbeat) + '</div>' +
         '<div class="chart-container"><canvas id="chart-' + i.instance_id + '" width="640" height="240"></canvas></div>';
       r.onclick = function() {
@@ -232,17 +232,21 @@ function drawChart(ctx, w, h, history) {
   ctx.fillStyle = colors.text; ctx.font = '10px monospace'; ctx.textAlign = 'right';
   ['100%','75%','50%','25%','0%'].forEach(function(label, i) { ctx.fillText(label, pad.l-5, pad.t + (ch/4)*i + 3); });
   var metrics = [
-    {key:'compute_load', color: colors.compute, label:'计算负载'},
-    {key:'nic_load', color: colors.nic, label:'网卡负载'},
-    {key:'nic_bandwidth', color: colors.bw, label:'网卡带宽(Mbps)'},
+    {key:'prompt_tps', color: colors.compute, label:'输入吞吐'},
+    {key:'kv_cache_usage', color: colors.nic, label:'KV缓存(%)'},
+    {key:'effective_reqs', color: colors.bw, label:'请求(r+w)'},
   ];
   ctx.textAlign = 'left'; ctx.font = '11px monospace';
   metrics.forEach(function(m, i) { ctx.fillStyle = m.color; ctx.fillText('\u25CF ' + m.label, pad.l + i*140, pad.t - 12); });
   if (history.length < 2) { ctx.fillStyle = colors.text; ctx.textAlign='center'; ctx.fillText('等待数据...', w/2, h/2); return; }
-  var bwMax = 1;
-  history.forEach(function(p) { if (p.nic_bandwidth > bwMax) bwMax = p.nic_bandwidth; });
+  // 派生 effective_reqs，并按各指标自身最大值归一
+  var maxes = {prompt_tps:1, kv_cache_usage:1, effective_reqs:1};
+  history.forEach(function(p) {
+    p.effective_reqs = (p.running_reqs|0) + (p.waiting_reqs|0);
+    metrics.forEach(function(m) { if (p[m.key] > maxes[m.key]) maxes[m.key] = p[m.key]; });
+  });
   metrics.forEach(function(m) {
-    var max = m.key === 'nic_bandwidth' ? bwMax : 1;
+    var max = maxes[m.key];
     ctx.strokeStyle = m.color; ctx.lineWidth = 2; ctx.beginPath();
     history.forEach(function(p, i) {
       var x = pad.l + (history.length === 1 ? cw/2 : (i/(history.length-1))*cw);
@@ -306,9 +310,11 @@ def register_dashboard(app: FastAPI):
                 "instance_id": i.instance_id,
                 "ip": i.ip,
                 "port": i.port,
-                "compute_load": i.compute_load,
-                "nic_load": i.nic_load,
-                "nic_bandwidth": i.nic_bandwidth,
+                "prompt_tps": i.prompt_tps,
+                "gen_tps": i.gen_tps,
+                "kv_cache_usage": i.kv_cache_usage,
+                "running_reqs": i.running_reqs,
+                "waiting_reqs": i.waiting_reqs,
                 "last_heartbeat": i.last_heartbeat,
                 "alive": (now - i.last_heartbeat) <= heartbeat_timeout,
             })

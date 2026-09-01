@@ -4,58 +4,9 @@ controller:
   port: 50052
 
 scheduler:
-  default_algorithm: "drl"                 # 算法模块名："drl"=DRL调度器, "random_round_robin"=随机轮询（对比基线）
-
-  # ============================================================
-  # DRL 调度器配置（仅当 default_algorithm = "drl" 时生效）
-  # 调整超参数只需修改此 yaml 即可，无需改动 Python 代码
-  # ============================================================
-  drl:
-    # -------------------- 模型结构 --------------------
-    model_path: "controller/scheduler/drl/outputs/model.pt"
-    hidden_dims: [128, 256, 128]
-    dropout: 0.0
-
-    # ---------- 输入特征维度（总和=9，一般不需要修改）----------
-    p_feat_dim: 3        # Prefill 池特征维度：[FLOPS排名, 负载0-1, 区域匹配0/1]
-    d_feat_dim: 3        # Decode 池特征维度：[MEMBW排名, 负载0-1, 区域匹配0/1]
-    net_feat_dim: 2      # 网络配对特征维度：[延迟排名, 带宽排名]
-    req_feat_dim: 1      # 请求特征维度：[复杂度排名（最近N个请求间）]
-
-    # ---------- 输出目录 ----------
-    plot_dir: ""
-
-    # -------------------- 训练总开关 --------------------
-    train_mode: true
-
-    # -------------------- 训练触发条件（双触发 + 多步会话 + 阶梯权重同步）--------------------
-    train_trigger_interval: 64
-    train_steps_per_session: 10
-    train_interval: 60.0
-    min_batch_size: 64
-    buffer_capacity: 10000
-
-    # -------------------- DQN 训练超参 --------------------
-    batch_size: 64
-    learning_rate: 0.0001
-    gamma: 0.95
-    target_update_freq: 100
-
-    # -------------------- epsilon-greedy 探索 --------------------
-    epsilon: 0.3
-    epsilon_min: 0.05
-    epsilon_decay: 0.995
-
-    # -------------------- Reward 设计（SLO 阈值在此设置）--------------------
-    reward_mode: "linear"
-    ttft_slo_ms: 1500.0
-    tpot_slo_ms: 50.0
-    ttft_weight: 0.7
-    tpot_weight: 0.3
-    pending_timeout: 300.0
-
-    # -------------------- State 构造 --------------------
-    recent_request_window: 50
+  default_algorithm: "random_round_robin"
+  # default_algorithm: "least_load"
+  # default_algorithm: "pso_direct"
 
 task:
   id_max: 1000000

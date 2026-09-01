@@ -10,13 +10,14 @@ controller:
 
 pool:
   pool_type: "prefill"
-  flops: 80.0                 # TFLOPS（3090 算力较低）
-  mem_bw: 400.0               # GB/s（3090 内存带宽较低）
+  advertise_host: "172.18.0.166"  # 注册到控制器的对外可达 IP（本机真实 IP）
+  flops: 80.0                 # TFLOPS（3090 算力）
+  mem_bw: 400.0               # GB/s（3090 内存带宽）
   model_name: "DeepSeek-R1-Distill-Qwen-7B"
   region: 1                   # 166 机器：region=1
 
 heartbeat:
-  report_interval: 1
+  report_interval: 0.1
   deregister_retry: 10
   heartbeat_timeout: 120
   check_interval: 120
@@ -24,6 +25,14 @@ heartbeat:
 latency:
   update_interval: 60
   request_timeout: 5
+
+# 网关侧 NIC 指标感知（替代原实例上报聚合）
+network:
+  sample_interval: 0.05            # 网卡采样窗口（秒）
+
+# prefill compute_load 归一化参考值：输入吞吐量参考值 × 实例数
+vllm:
+  quiescent_throughput: 10000      # 输入吞吐量参考值（tokens/s）
 
 scheduler:
   default_algorithm: "random_round_robin"

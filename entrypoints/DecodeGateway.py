@@ -33,7 +33,7 @@ def main():
     host = config.decode.host
     port = config.decode.port
     # 过滤掉高频实例状态上报路径的 access log，保留其他请求日志
-    logging.getLogger("uvicorn.access").addFilter(_AccessLogFilter(["/v1/instance/status", "/ui", "/ui/api"]))
+    logging.getLogger("uvicorn.access").addFilter(_AccessLogFilter(["/v1/instance/status", "/ui", "/ui/api", "/health"]))
     print(f"Starting Decode Gateway on {host}:{port} with config {args.config}")
     uvicorn.run(app, host=host, port=port)
 

@@ -15,10 +15,18 @@ pool:
   region: 1
 
 heartbeat:
-  report_interval: 1         # 上报状态间隔（秒）
+  report_interval: 0.1        # 上报状态间隔（秒）
   deregister_retry: 10        # 上报失败连续重试次数后重新注册
   heartbeat_timeout: 120      # 实例保活超时（秒）
   check_interval: 120          # 保活检查间隔（秒）
+
+# 网关侧 NIC 指标感知（替代原实例上报聚合）
+network:
+  sample_interval: 0.05         # 网卡采样窗口（秒）
+
+# decode compute_load 归一化参考值：最大并发请求数 × 实例数
+vllm:
+  max_decode_req_num: 128       # 请求数归一化参考值（默认 128）
 
 scheduler:
   default_algorithm: "random_round_robin"

@@ -28,7 +28,14 @@
 
 ```bash
 # 新建容器
+# 170
 sudo docker run --gpus all --shm-size=16g -it --network host -v /llm-stack/workspace_LLL/llm-stack:/workspace/llm-stack --name lll vllm0.23:latest
+# 169
+sudo docker run --gpus all --shm-size=16g -it --network host -v /llm-stack/workspace_HZH/llm-stack:/workspace/llm-stack --name lll vllm0.23:latest
+# 166
+sudo docker run --gpus all --shm-size=16g -it --network host -v /media/jtdx/0a949969-edb0-4ad4-b279-640fb04082e24/llm-stack/workspace_HZH/llm-stack:/workspace/llm-stack --name lll vllm0.23:latest
+# 167
+sudo docker run --gpus all --shm-size=16g -it --network host -v /home/Hard_disk/llm-stack/workspace_HZH/llm-stack:/workspace/llm-stack --name lll vllm0.23:latest
 
 # 启动容器
 sudo docker start lll

@@ -68,9 +68,11 @@ class Store:
                 hist = self.instance_history.setdefault(instance.instance_id, [])
                 hist.append({
                     "timestamp": instance.last_heartbeat,
-                    "compute_load": instance.compute_load,
-                    "nic_load": instance.nic_load,
-                    "nic_bandwidth": instance.nic_bandwidth,
+                    "prompt_tps": instance.prompt_tps,
+                    "gen_tps": instance.gen_tps,
+                    "kv_cache_usage": instance.kv_cache_usage,
+                    "running_reqs": instance.running_reqs,
+                    "waiting_reqs": instance.waiting_reqs,
                 })
                 if len(hist) > self.max_history:
                     self.instance_history[instance.instance_id] = hist[-self.max_history:]

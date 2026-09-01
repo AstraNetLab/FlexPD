@@ -1,8 +1,4 @@
-# controller/scheduler/drl/buffer.py
-"""经验回放缓冲区。
-
-从 test/drl/train.py 的 ReplayBuffer 移植，保持接口一致。
-"""
+"""经验回放缓冲区（线程安全）。"""
 import os
 import random
 import threading
@@ -12,25 +8,12 @@ import torch
 
 
 class ReplayBuffer:
-    """线程安全的经验回放缓冲区。
-
-    push 由 event loop（receive_reward）调用，sample 由 trainer 线程调用，
-    因此需要加锁。
-    """
-
     def __init__(self, capacity: int):
         self.buffer = deque(maxlen=capacity)
         self.capacity = capacity
         self._lock = threading.Lock()
 
     def push(self, state, action, reward, next_state, done):
-        """存入一条 transition。
-
-        state / next_state: dict（含 p_feat / d_feat / net_feat / req_feat 张量）
-        action: int（展平后的 M*N 索引）
-        reward: float
-        done: bool
-        """
         with self._lock:
             self.buffer.append((state, action, reward, next_state, done))
 

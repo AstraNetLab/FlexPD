@@ -12,6 +12,7 @@ from fastapi.responses import StreamingResponse
 
 from common.utils.forward import forward_request
 from common.schemas.identifier import InferenceIdentifier
+from common.utils.nic_sensor import NicSensor
 from gateway.decode.StoreService import Store
 from gateway.decode.SchedulerService import Scheduler
 from gateway.decode.CommService import (
@@ -46,8 +47,13 @@ async def lifespan(app: FastAPI):
 
     # 4. 注册到控制器（循环直到成功）
     pool_type = config.pool.pool_type
+    # advertise_host: 注册给控制器的对外可达 IP（yaml 里 pool.advertise_host）
+    # - 若未配置，则 fallback 为监听地址 config.decode.host（0.0.0.0 仅本机测试）
+    # - 分布式跨机部署时必须配置 advertise_host 为本机真实 IP（如 172.18.0.167）
+    register_ip = getattr(getattr(config, "pool", None), "advertise_host", None) or config.decode.host
+
     pool_info = {
-        "ip": config.decode.host,
+        "ip": register_ip,
         "port": config.decode.port,
         "instance_count": 0,
         "flops": config.pool.flops,
@@ -85,7 +91,21 @@ async def lifespan(app: FastAPI):
 
     app.state.health_task = asyncio.create_task(instance_health_check())
 
-    # 6. 状态上报任务
+    # 6. 网关侧 NIC 指标感知（与 prefill 的 RTT 感知同级，替代原实例上报聚合）
+    net_cfg = getattr(config, "network", None)
+    nic_sample_interval = net_cfg.get("sample_interval", 0.05) if net_cfg else 0.05
+    nic_sensor = NicSensor(
+        bind_ip=register_ip,
+        sample_interval=nic_sample_interval,
+    )
+    nic_sensor.start()
+    app.state.nic_sensor = nic_sensor
+
+    # decode compute_load 归一化参考值：最大并发请求数 × 实例数
+    vllm_cfg = getattr(config, "vllm", None)
+    max_decode_req_num = vllm_cfg.get("max_decode_req_num", 128) if vllm_cfg else 128
+
+    # 7. 状态上报任务
     report_interval = config.heartbeat.report_interval
     deregister_retry = config.heartbeat.deregister_retry
     fail_count = 0
@@ -97,23 +117,25 @@ async def lifespan(app: FastAPI):
             instances = await store.get_alive_instances(heartbeat_timeout)
             if not instances:
                 logger.debug("No alive instances, skipping metric")
-                avg_compute = 0
-                avg_nic = 0
-                total_bw = 0
+                compute_load = 0.0
             else:
-                avg_compute = sum(i.compute_load for i in instances) / len(instances)
-                avg_nic = sum(i.nic_load for i in instances) / len(instances)
-                total_bw = sum(i.nic_bandwidth for i in instances)
+                # decode: 求每个实例(running+waiting)之和后除以参考值(参考值 × 实例数)
+                total_reqs = sum((i.running_reqs + i.waiting_reqs) for i in instances)
+                ref = max_decode_req_num * len(instances)
+                compute_load = min(total_reqs / ref, 1.0) if ref > 0 else 0.0
+
+            # NIC 指标由网关侧直接感知
+            nic_load, nic_bandwidth = nic_sensor.get()
 
             status_payload = {
                 "pool_id": app.state.pool_id,
                 "pool_type": pool_type,
-                "ip": config.decode.host,
+                "ip": register_ip,
                 "port": config.decode.port,
                 "instance_count": len(instances),
-                "compute_load": avg_compute,
-                "nic_load": avg_nic,
-                "nic_bandwidth": total_bw,
+                "compute_load": compute_load,
+                "nic_load": nic_load,
+                "nic_bandwidth": nic_bandwidth,
                 # decode 池不需要 latency_map
             }
             ok = await report_status(controller_url, status_payload)
@@ -138,9 +160,10 @@ async def lifespan(app: FastAPI):
 
     # 终止时注销
     logger.info("Shutting down, deregistering...")
-    await deregister_with_controller(controller_url, app.state.pool_id, config.decode.host, config.decode.port, pool_type)
+    await deregister_with_controller(controller_url, app.state.pool_id, register_ip, config.decode.port, pool_type)
     app.state.health_task.cancel()
     app.state.report_task.cancel()
+    nic_sensor.stop()
     logger.info("Decode gateway stopped")
 
 app = FastAPI(title="FlexPD Decode Gateway", lifespan=lifespan)
@@ -214,10 +237,12 @@ async def report_instance_status(request: Request):
         instance_id = data.get("instance_id")
         ip = data.get("ip")
         port = data.get("port")
-        compute_load = data.get("compute_load")
-        nic_load = data.get("nic_load")
-        nic_bandwidth = data.get("nic_bandwidth")
-        if None in (instance_id, ip, port, compute_load, nic_load, nic_bandwidth):
+        prompt_tps = data.get("prompt_tps")
+        gen_tps = data.get("gen_tps")
+        kv_cache_usage = data.get("kv_cache_usage")
+        running_reqs = data.get("running_reqs")
+        waiting_reqs = data.get("waiting_reqs")
+        if None in (instance_id, ip, port, prompt_tps, gen_tps, kv_cache_usage, running_reqs, waiting_reqs):
             raise HTTPException(status_code=400, detail="Missing required fields")
         store: Store = request.app.state.store
         inst = await store.get_instance(instance_id)
@@ -225,9 +250,11 @@ async def report_instance_status(request: Request):
             raise HTTPException(status_code=404, detail="Instance not found")
         if inst.ip != ip or inst.port != port:
             raise HTTPException(status_code=403, detail="Instance info mismatch")
-        inst.compute_load = compute_load
-        inst.nic_load = nic_load
-        inst.nic_bandwidth = nic_bandwidth
+        inst.prompt_tps = prompt_tps
+        inst.gen_tps = gen_tps
+        inst.kv_cache_usage = kv_cache_usage
+        inst.running_reqs = running_reqs
+        inst.waiting_reqs = waiting_reqs
         inst.last_heartbeat = time.time()
         await store.update_instance(inst)
         return {"status": "ok"}
@@ -244,9 +271,11 @@ async def get_instances_status(request: Request):
             "instance_id": i.instance_id,
             "ip": i.ip,
             "port": i.port,
-            "compute_load": i.compute_load,
-            "nic_load": i.nic_load,
-            "nic_bandwidth": i.nic_bandwidth,
+            "prompt_tps": i.prompt_tps,
+            "gen_tps": i.gen_tps,
+            "kv_cache_usage": i.kv_cache_usage,
+            "running_reqs": i.running_reqs,
+            "waiting_reqs": i.waiting_reqs,
             "last_heartbeat": i.last_heartbeat,
         } for i in instances]
         return {"instances": result}
@@ -256,7 +285,15 @@ async def get_instances_status(request: Request):
 
 # ---------- 核心转发 ----------
 async def handle_request(raw_request: Request, endpoint_type: str):
-    task = None  # 预先初始化，避免早期异常时 except 引用未定义变量
+    # ===== 阶段计时变量 =====
+    t0 = time.perf_counter()
+    t_parse = None
+    t_schedule = None
+    t_forward = None
+    task_id = None
+    user_ip = None
+    task = None
+
     try:
         # 1. 读取请求体和头
         body_bytes = await raw_request.body()
@@ -265,12 +302,14 @@ async def handle_request(raw_request: Request, endpoint_type: str):
 
         headers = dict(raw_request.headers)
         payload = json.loads(body_bytes.decode("utf-8"))
+        t_parse = time.perf_counter()
 
-        # 2. 提取标识和用户IP（用于任务记录，注意：dict(raw_request.headers) 的 key 为小写）
+        # 2. 提取标识和用户IP
         identifier_hex = headers.get("x-identifier", "")
         user_ip = headers.get("x-user-ip", raw_request.client.host if raw_request.client else "unknown")
         request_id = headers.get("x-request-id", "")
-        # 3. 构建标识类（用于任务）
+
+        # 3. 构建标识
         ident = None
         if identifier_hex:
             try:
@@ -278,7 +317,7 @@ async def handle_request(raw_request: Request, endpoint_type: str):
             except Exception:
                 pass
 
-        # 4. 构建任务对象：优先从 x-request-id 解析 task_id（与 prefill 一致）
+        # 4. 构建任务对象
         task_id = None
         if request_id.startswith("nixl-"):
             try:
@@ -286,7 +325,8 @@ async def handle_request(raw_request: Request, endpoint_type: str):
             except ValueError:
                 task_id = None
         if task_id is None:
-            task_id = int(time.time() * 1000) % 1000000  # 回退：无 request-id 时随机生成
+            task_id = int(time.time() * 1000) % 1000000
+
         task = DecodeTask(
             task_id=task_id,
             user_ip=user_ip,
@@ -307,6 +347,7 @@ async def handle_request(raw_request: Request, endpoint_type: str):
             raise HTTPException(status_code=503, detail="No suitable decode instance")
         task.decode_instance_ip = chosen_instance.ip
         task.decode_instance_port = chosen_instance.port
+        t_schedule = time.perf_counter()
 
         # 6. 存储任务
         store: Store = raw_request.app.state.store
@@ -314,32 +355,52 @@ async def handle_request(raw_request: Request, endpoint_type: str):
 
         # 7. 转发到 decode 实例
         target_url = f"http://{chosen_instance.ip}:{chosen_instance.port}/v1/{endpoint_type}"
-
-        # 去掉额外头（Identifier 和 User-IP），只保留原始请求头
         clean_headers = strip_extra_headers(headers)
         if request_id:
             clean_headers["x-request-id"] = request_id
 
-        logger.info(f"Forwarding to decode instance {chosen_instance.instance_id} at {chosen_instance.ip}:{chosen_instance.port}")
-
         task.status = "decode_forwarded"
+        t_forward = time.perf_counter()
+
+        # ===== 打印阶段耗时 =====
+        total_ms = (t_forward - t0) * 1000
+        parse_ms = (t_parse - t0) * 1000
+        schedule_ms = (t_schedule - t_parse) * 1000
+        forward_ms = (t_forward - t_schedule) * 1000
+
+        logger.info(
+            f"Task {task_id} (user={user_ip}) decode stage timings (ms): "
+            f"total={total_ms:.2f} | "
+            f"parse_headers={parse_ms:.2f} | "
+            f"schedule_instance={schedule_ms:.2f} | "
+            f"prepare_forward={forward_ms:.2f} | "
+            f"target={chosen_instance.ip}:{chosen_instance.port}"
+        )
+
         return StreamingResponse(
             forward_request(
                 url=target_url,
                 data=payload,
                 use_chunked=payload.get("stream", True),
-                extra_headers=clean_headers  # 注意：clean_headers 中没有 Identifier 和 User-IP
+                extra_headers=clean_headers
             ),
             media_type="application/json"
         )
+
     except HTTPException:
         if task is not None:
             task.status = "decode_failed"
+        if t_forward is not None:  # 尽量打印已记录的阶段
+            total_ms = (t_forward - t0) * 1000 if t0 is not None else 0
+            logger.info(f"Task {task_id} (user={user_ip}) failed at decode stage, total elapsed: {total_ms:.2f}ms")
         raise
     except Exception as e:
         logger.exception("Handle request error")
         if task is not None:
             task.status = "decode_failed"
+        if t_forward is not None:
+            total_ms = (t_forward - t0) * 1000 if t0 is not None else 0
+            logger.info(f"Task {task_id} (user={user_ip}) exception at decode stage, total elapsed: {total_ms:.2f}ms")
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.post("/v1/completions")

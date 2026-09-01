@@ -49,6 +49,21 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             logging.error(f"Failed to configure DRL scheduler: {e}")
 
+    # ========== 新增 CB 配置 ==========
+    app.state.cb_enabled = False
+    if config.scheduler.default_algorithm == "cb":
+        try:
+            from controller.scheduler.cb import configure as cb_configure
+            from controller.scheduler.cb.config import CBConfig
+            cb_dict = config.scheduler.get('cb', {})
+            cb_config = CBConfig.from_dict(cb_dict)
+            cb_configure(store, cb_config)
+            app.state.cb_enabled = True
+            logging.info("CB scheduler configured")
+        except Exception as e:
+            logging.error(f"Failed to configure CB scheduler: {e}")
+    # =================================
+
     # 4. 任务ID计数器（回绕循环）
     app.state.task_counter = 0
     app.state.task_counter_lock = asyncio.Lock()
@@ -86,6 +101,15 @@ async def lifespan(app: FastAPI):
             logging.error(f"DRL shutdown error: {e}")
     app.state.heartbeat_task.cancel()
     logging.info("Controller shutting down")
+
+    # ========== 新增 CB 清理 ==========
+    if app.state.cb_enabled:
+        try:
+            from controller.scheduler.cb import shutdown as cb_shutdown
+            cb_shutdown()
+        except Exception as e:
+            logging.error(f"CB shutdown error: {e}")
+    # =================================
 
 app = FastAPI(title="FlexPD Controller", lifespan=lifespan)
 register_dashboard(app)
@@ -364,8 +388,10 @@ async def query_task(request: Request):
 # ============================================================
 @app.post("/v1/drl/reward")
 async def drl_reward(request: Request):
-    if not app.state.drl_enabled:
-        raise HTTPException(status_code=404, detail="DRL scheduler not enabled")
+    # ========== 改动点：同时检查 DRL 和 CB ==========
+    if not (app.state.drl_enabled or app.state.cb_enabled):
+        raise HTTPException(status_code=404, detail="No RL/CB scheduler enabled")
+    # ================================================
     try:
         data = await request.json()
         user_ip = data.get("user_ip")
@@ -383,5 +409,5 @@ async def drl_reward(request: Request):
     except HTTPException:
         raise
     except Exception as e:
-        logging.exception("DRL reward error")
+        logging.exception("Reward processing error")
         raise HTTPException(status_code=500, detail=str(e))

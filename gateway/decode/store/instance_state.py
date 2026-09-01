@@ -5,7 +5,9 @@ class InstanceInfo:
     instance_id: int
     ip: str
     port: int
-    compute_load: float = 0.0      # 0~1
-    nic_load: float = 0.0          # 0~1
-    nic_bandwidth: float = 0.0     # Gbps
+    prompt_tps: float = 0.0          # 输入吞吐量 (tokens/s)
+    gen_tps: float = 0.0            # 输出吞吐量 (tokens/s)
+    kv_cache_usage: float = 0.0     # KV 缓存利用率 (0~100)
+    running_reqs: int = 0           # 正在运行的请求数
+    waiting_reqs: int = 0          # 等待队列请求数
     last_heartbeat: float = 0.0    # timestamp

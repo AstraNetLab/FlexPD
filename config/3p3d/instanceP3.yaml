@@ -1,16 +1,11 @@
 # 3P3D 分布式配置 - Prefill 池 3 的 P 实例（运行在 170 机器，GPU 0）
+# NIC 感知与 compute_load 计算已迁移至网关，实例仅上报吞吐量与运行态原始指标
 instance:
   host: "0.0.0.0"
   port: 7021
   vllm_ip: "172.18.0.170"        # vLLM 实例 IP（本机）
   vllm_port: 9021
   mock_enabled: false
-  mock_compute_load_min: 0.1
-  mock_compute_load_max: 0.8
-  mock_nic_load_min: 0.2
-  mock_nic_load_max: 0.9
-  mock_nic_bandwidth_min: 100
-  mock_nic_bandwidth_max: 1000
 
 target_pool:
   host: "127.0.0.1"              # Gateway 在同一台机器
@@ -18,16 +13,12 @@ target_pool:
   pool_type: "prefill"
 
 heartbeat:
-  collect_interval: 1
-  report_interval: 1
+  collect_interval: 0.1
+  report_interval: 0.1
   deregister_retry: 3
   register_retry_interval: 5
 
 vllm:
-  quiescent_throughput: 10000
-  sample_interval: 0.1
-  window_size: 3.0
-  timeout: 2
-
-network:
-  sample_interval: 0.1
+  sample_interval: 0.1             # Prometheus 采样间隔（秒）
+  window_size: 2.0                 # 吞吐量滑动窗口（秒）
+  timeout: 2                       # 请求 vLLM 超时（秒）

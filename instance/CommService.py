@@ -1,7 +1,7 @@
 # gateway/instance/CommService.py
 import aiohttp
 import logging
-from typing import Dict, Any, Optional
+from typing import Optional
 
 logger = logging.getLogger(__name__)
 
@@ -32,14 +32,19 @@ async def deregister_with_pool(pool_url: str, instance_id: int, ip: str, port: i
             logger.warning(f"Deregister error: {e}")
 
 async def report_status_to_pool(pool_url: str, instance_id: int, ip: str, port: int,
-                                compute_load: float, nic_load: float, nic_bandwidth: float) -> bool:
+                                prompt_tps: float, gen_tps: float,
+                                kv_cache_usage: float, running_reqs: int,
+                                waiting_reqs: int) -> bool:
+    """上报实例感知的原始指标给池网关（compute_load 由网关聚合计算）"""
     payload = {
         "instance_id": instance_id,
         "ip": ip,
         "port": port,
-        "compute_load": compute_load,
-        "nic_load": nic_load,
-        "nic_bandwidth": nic_bandwidth,
+        "prompt_tps": prompt_tps,
+        "gen_tps": gen_tps,
+        "kv_cache_usage": kv_cache_usage,
+        "running_reqs": running_reqs,
+        "waiting_reqs": waiting_reqs,
     }
     timeout = aiohttp.ClientTimeout(total=5)
     async with aiohttp.ClientSession(timeout=timeout) as session:

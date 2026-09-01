@@ -1,0 +1,72 @@
+# 3P3D 分布式配置 - 控制器（运行在 170 机器，端口 50052）
+controller:
+  host: "0.0.0.0"
+  port: 50052
+
+scheduler:
+  default_algorithm: "drl"
+
+  drl:
+    model_path: "controller/scheduler/drl/outputs/model.pt"
+    hidden_dims: [ 128, 256, 128 ]
+    dropout: 0.0
+
+    p_feat_dim: 3
+    d_feat_dim: 3
+    net_feat_dim: 2
+    req_feat_dim: 1
+
+    train_mode: true
+
+    # DQN 超参
+    buffer_capacity: 50000
+    batch_size: 64
+    learning_rate: 0.0001
+    gamma: 0.95
+    target_update_freq: 1000
+    grad_clip: 1.0
+
+    # 探索率（与原始脚本一致：线性衰减）
+    epsilon_start: 0.5
+    epsilon_end: 0.05
+    epsilon_decay: 5000
+
+    # 训练触发
+    train_trigger_interval: 512
+    train_steps_per_session: 10
+    train_interval: 60.0
+
+    # ========== 推理模型同步频率（解耦） ==========
+    # 每 N 次训练会话同步一次推理模型
+    # 1=每次同步（原始模式），3=练3次才同步一次（阶梯更大）
+    inference_sync_freq: 3
+
+    # next_state 延迟获取（毫秒）
+    next_state_delay_ms: 200
+
+    # ===== 奖励与 SLO =====
+    ttft_slo_ms: 1500.0
+    tpot_slo_ms: 50.0
+    ttft_weight: 0.7
+    tpot_weight: 0.2
+    pso_reward_weight: 0.35           # 新增：PSO 模拟奖励占比
+    recent_request_window: 50
+    pending_timeout: 300.0
+
+    max_pending_actions: 200
+
+    plot_frequency: 1
+    snapshot_frequency: 200
+    io_sample_size: 10
+
+task:
+  id_max: 1000000
+  store_max: 1000000
+
+pool:
+  heartbeat_timeout: 120
+  check_interval: 120
+  id_start_prefill: 1
+  id_start_decode: 201
+logging:
+  level: "INFO"

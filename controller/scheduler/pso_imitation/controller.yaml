@@ -1,0 +1,26 @@
+# 3P3D 分布式配置 - 控制器（运行在 170 机器，端口 50052）
+controller:
+  host: "0.0.0.0"
+  port: 50052
+
+scheduler:
+  # 切换使用 PSO 模仿学习调度器
+  default_algorithm: "pso_imitation"
+
+  pso_imitation:
+    model_path: "pso_imitation/models/offline_pso_model.pth"   # 离线训练生成的模型
+    hidden_dims: [128, 256, 128]
+    plot_dir: ""
+    train_mode: false                                 # 只推理，不训练
+
+task:
+  id_max: 1000000
+  store_max: 1000000
+
+pool:
+  heartbeat_timeout: 120
+  check_interval: 120
+  id_start_prefill: 1
+  id_start_decode: 201
+logging:
+  level: "INFO"

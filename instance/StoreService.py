@@ -16,12 +16,15 @@ class Store:
         async with self.lock:
             return self.status
 
-    async def update_load(self, compute_load: float, nic_load: float, nic_bandwidth: float):
+    async def update_load(self, prompt_tps: float, gen_tps: float,
+                          kv_cache_usage: float, running_reqs: int, waiting_reqs: int):
         async with self.lock:
             if self.status:
-                self.status.compute_load = compute_load
-                self.status.nic_load = nic_load
-                self.status.nic_bandwidth = nic_bandwidth
+                self.status.prompt_tps = prompt_tps
+                self.status.gen_tps = gen_tps
+                self.status.kv_cache_usage = kv_cache_usage
+                self.status.running_reqs = running_reqs
+                self.status.waiting_reqs = waiting_reqs
                 self.status.last_collect_time = __import__('time').time()
 
     async def set_instance_id(self, instance_id: int):
