@@ -1,0 +1,82 @@
+# Pairwise 实机测试 - Prefill 池 1 网关（运行在 169 机器，5090，region=3）
+# 角色：P1（最强 P 池，对应 simulator P1）
+# 池能力：flops=209.6, max_prompt_throughput=25499.77(池级) → 每实例 12749.885
+# 2 个双卡实例（TP=2），GPU 0,1 / 2,3
+prefill:
+  host: "0.0.0.0"
+  port: 8011
+
+controller:
+  host: "172.18.0.170"        # Controller 在 170 机器
+  port: 50052
+
+pool:
+  pool_type: "prefill"
+  advertise_host: "172.18.0.169"
+  hostname: "169"             # machine_id：同机 P-D 判定（与 D1 同为 169 → PCIe）
+  gpu_index: 0                # PcieSensor 采样的 GPU（该池第一张卡）
+  flops: 209.6                # TFLOPS（simulator P1 池级值）
+  mem_bw: 3584.0              # GB/s（simulator D1 池级值，P 池也填池级 mem_bw 用于参考）
+  model_name: "DeepSeek-R1-Distill-Qwen-7B"
+  region: 3
+
+heartbeat:
+  report_interval: 0.1
+  deregister_retry: 10
+  heartbeat_timeout: 120
+  check_interval: 120
+
+latency:
+  update_interval: 60
+  request_timeout: 5
+
+network:
+  sample_interval: 0.05
+  interface: null
+  max_bandwidth_mbps: 0       # 0=自动读取网卡标称带宽
+
+# 静态能力参数（取自 simulator 训练时池级值 / 实例数）
+capability:
+  max_prompt_throughput: 12749.885   # 池级 25499.77 / 2 实例 = 每实例值
+  pcie_tx_mbps: 0                    # 0=NVML 自动探测 PCIe 标称带宽（兜底 64000）
+  pcie_rx_mbps: 0
+
+vllm:
+  quiescent_throughput: 12749.885    # 与 capability.max_prompt_throughput 保持一致
+
+scheduler:
+  default_algorithm: "slo_aware_prefill"
+
+task:
+  store_max: 1000000
+logging:
+  level: "INFO"
+
+# 机器级拟合预测器（数据位于 profile/controller/profile_<机器号>/...）
+# 池级 pso_direct 与网关 SLO-aware 调度优先用拟合 TTFT/TPOT 预测耗时；
+# enabled=false 或某机器无数据时自动回退到原有静态估算，不影响正确性。
+profile:
+  enabled: true
+  root: "profile/controller"      # 相对项目根，也可写绝对路径
+  machine_map: {}                 # 可选: {"172.18.0.169": "169"}，不配则用 IP 末段推断机器号
+
+# SLO-aware 二级调度缺省 SLO 阈值：请求 identifier 未携带 SLO 等级时使用
+slo:
+  default_ttft_ms: 6000
+  default_tpot_ms: 20
+  # 以下均为可选项，删除后使用相同默认值
+  pso_particles: 30
+  pso_iterations: 20
+  pso_w: 0.7
+  pso_c1: 1.4
+  pso_c2: 1.4
+  max_prefill_waiting_tokens: 4096
+  # ---- 二级调度自动策略切换（默认关闭，不影响现有行为）----
+  adaptive_enabled: false
+  adaptive_base_algorithm: "round_robin"
+  adaptive_optimized_algorithm: "slo_aware_prefill"
+  adaptive_window: 20
+  adaptive_min_samples: 10
+  adaptive_violation_threshold: 0.1
+  adaptive_recovery_threshold: 0.05
+  adaptive_min_interval_s: 5.0

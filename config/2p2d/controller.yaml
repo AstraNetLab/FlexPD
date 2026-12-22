@@ -4,7 +4,7 @@ controller:
   port: 50052
 
 scheduler:
-  default_algorithm: "random_round_robin"                 # 算法模块名："drl"=DRL调度器, "random_round_robin"=随机轮询（对比基线）
+  default_algorithm: "round_robin"                 # 算法模块名："drl"=DRL调度器, "round_robin"=轮询（对比基线）
 
   # ============================================================
   # DRL 调度器配置（仅当 default_algorithm = "drl" 时生效）
@@ -134,7 +134,7 @@ scheduler:
     # 应根据你的 vLLM 实例在【正常负载下】的实际延迟来设：
     #   - 设得太严（远低于实际延迟）：reward 长期接近 0，模型学不到差异
     #   - 设得太松（远高于实际延迟）：reward 长期接近 1，同样学不到差异
-    # 建议先用 random_round_robin 跑一轮，统计 TTFT/TPOT 的 p50，
+    # 建议先用 round_robin 跑一轮，统计 TTFT/TPOT 的 p50，
     # 再把 SLO 设为 p50 的 1.0~1.5 倍，让 reward 有区分度。
     reward_mode: "linear"
     # "linear"：分段线性（默认，推荐）
@@ -179,3 +179,11 @@ pool:
   id_start_decode: 201                    # decode 池 ID 起始值
 logging:
   level: "INFO"
+
+# 机器级拟合预测器（数据位于 profile/controller/profile_<机器号>/...）
+# 池级 pso_direct 与网关 SLO-aware 调度优先用拟合 TTFT/TPOT 预测耗时；
+# enabled=false 或某机器无数据时自动回退到原有静态估算，不影响正确性。
+profile:
+  enabled: true
+  root: "profile/controller"      # 相对项目根，也可写绝对路径
+  machine_map: {}                 # 可选: {"172.18.0.169": "169"}，不配则用 IP 末段推断机器号

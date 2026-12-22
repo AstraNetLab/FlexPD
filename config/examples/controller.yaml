@@ -3,7 +3,25 @@ controller:
   port: 50052
 
 scheduler:
-  default_algorithm: "random_round_robin"   # 算法模块名
+  default_algorithm: "round_robin"   # 算法模块名
+
+  # Pairwise Scorer 一级调度配置（default_algorithm = "pairwise" 时生效）
+  # DDQN 与 bandit 训练产物共用此配置（模型结构相同，仅权重不同）
+  pairwise:
+    checkpoint_path: "simulator/checkpoints_ddqn/latest.pt"   # 模型权重路径
+    device: "cpu"                       # cpu / cuda
+    request_rank_window: 500            # RequestRanker 滑窗，需与训练侧一致
+    topk: 1                             # 取打分前 k 个配对随机选（=1 贪心），避免惊群
+    fallback_algorithm: "pso_direct"    # 模型加载失败/推理异常时回退的算法
+
+  # PairwiseV2 Scorer 一级调度配置（default_algorithm = "pairwisev2" 时生效）
+  # 老版 5+10 维特征模型，权重来自 simulator_v2 训练，滑窗必须为 300
+  pairwisev2:
+    checkpoint_path: "simulator_v2/checkpoints_ddqn/scorer_ep240.pt"
+    device: "cpu"
+    request_rank_window: 300
+    topk: 1
+    fallback_algorithm: "pso_direct"
 
 task:
   id_max: 1000000                          # 任务ID上限，超出后从0回绕
@@ -16,3 +34,11 @@ pool:
   id_start_decode: 201                    # decode 池 ID 起始值
 logging:
   level: "INFO"
+
+# 机器级拟合预测器（数据位于 profile/controller/profile_<机器号>/...）
+# 池级 pso_direct 与网关 SLO-aware 调度优先用拟合 TTFT/TPOT 预测耗时；
+# enabled=false 或某机器无数据时自动回退到原有静态估算，不影响正确性。
+profile:
+  enabled: true
+  root: "profile/controller"      # 相对项目根，也可写绝对路径
+  machine_map: {}                 # 可选: {"172.18.0.169": "169"}，不配则用 IP 末段推断机器号

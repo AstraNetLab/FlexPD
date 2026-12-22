@@ -1,0 +1,26 @@
+# 3P3D 配置（167 临时迁移版） - Decode 池 1 的 D 实例
+# 原运行在 167 机器 GPU 0，现迁移到 166 机器 GPU 1
+# vllm_ip 必须填机器真实 IP（MetricService 据此访问 vLLM Prometheus 拉取指标）
+# NIC 感知与 compute_load 计算已迁移至网关，实例仅上报吞吐量与运行态原始指标
+instance:
+  host: "0.0.0.0"
+  port: 7002
+  vllm_ip: "172.18.0.166"        # 迁移后 vLLM 实例 IP（166 本机）
+  vllm_port: 9002
+  mock_enabled: false
+
+target_pool:
+  host: "127.0.0.1"              # Gateway 在同一台机器
+  port: 8002                     # 对应 extra3p3d/gatewayD1.yaml
+  pool_type: "decode"
+
+heartbeat:
+  collect_interval: 0.1
+  report_interval: 0.1
+  deregister_retry: 3
+  register_retry_interval: 5
+
+vllm:
+  sample_interval: 0.1             # Prometheus 采样间隔（秒）
+  window_size: 2.0                 # 吞吐量滑动窗口（秒）
+  timeout: 2                       # 请求 vLLM 超时（秒）

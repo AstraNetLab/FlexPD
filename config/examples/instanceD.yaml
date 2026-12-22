@@ -4,6 +4,7 @@ instance:
   vllm_ip: "172.18.0.170"        # vLLM 实例 IP（mock 模式下无效）
   vllm_port: 9002                # vLLM 实例端口（mock 模式下无效）
   mock_enabled: false             # 是否启用 mock 模式
+  gpu_index: 0                    # 采集 GPU 指标所用的卡号（pynvml，多卡按实例分配）
   # NIC 感知与 compute_load 计算已迁移至网关，实例仅上报吞吐量与运行态原始指标
 
 target_pool:

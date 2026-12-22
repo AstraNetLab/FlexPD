@@ -1,0 +1,18 @@
+{
+  "10.0": {
+    "ddqn_rr": {
+      "slo_rate_no_e2e": 1.0,
+      "slo_rate_no_e2e__std": 0.0,
+      "goodput_tokens": 1749508.0,
+      "goodput_tokens__std": 0.0,
+      "goodput_tokens_per_second": 16873.978885384975,
+      "goodput_tokens_per_second__std": 0.0,
+      "goodput_requests_per_second": 9.644985267506621,
+      "goodput_requests_per_second__std": 0.0,
+      "ttft_avg_ms": 222.4494510266952,
+      "ttft_avg_ms__std": 0.0,
+      "ttft_p99_ms": 1655.0568226198811,
+      "ttft_p99_ms__std": 0.0
+    }
+  }
+}

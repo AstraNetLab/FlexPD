@@ -1,0 +1,88 @@
+# 3P3D 分布式配置 - 控制器（运行在 170 机器，端口 50052）
+controller:
+  host: "0.0.0.0"
+  port: 50052
+
+scheduler:
+  default_algorithm: "cts"
+
+  cts:
+    # ---- 算法选择 ----
+    algorithm: "neural_ts"
+
+    # ---- 模型结构 ----
+    state_dim: 16
+
+    # ---- 策略池（可配置启用）----
+    enabled_strategies:
+      - "min_network"
+      - "max_compute"
+      - "min_load"
+      - "capability_match"
+      - "random"
+      - "balanced"
+    # 可选：min_load, max_compute, min_network,
+    #       capability_match, balanced, max_kv, random
+    # 调试单个策略：
+    #   enabled_strategies: ["min_network"]
+
+    # ---- Neural TS 超参 ----
+    hidden: 32
+    learning_rate: 1.0e-3
+    buffer_size: 2000
+    batch_size: 32
+    update_every: 32
+    l2_coef: 1.0e-4
+
+    # ---- Tabular TS 超参 ----
+    num_buckets: 256
+    alpha_init: 1.0
+    beta_init: 1.0
+
+    # ---- 奖励 ----
+    ttft_slo: 6.0
+    min_samples_for_stats: 20
+    sigmoid_scale: 1.0
+    use_bucket_normalization: true
+
+    # ---- 桶统计模式 ----
+    stats_update_mode: "fixed"
+    stats_ema_alpha: 0.005
+
+    # ---- 在线学习 ----
+    online_learning: true
+    online_warmup_steps: 2000
+    # ★ 前 2000 步纯随机探索，让曲线呈现"探索期 → 学习期"
+    sync_interval: 50
+    # 每 50 次 reward 更新同步一次部署模型
+
+    # ---- 策略执行 ----
+    topk_ratio: 0.1
+    equal_pool_tolerance: 0.05
+    # ★ 等值池容忍度：与最优分数差 <5% 的池算等值，在等值池里随机选
+
+    # ---- 持久化 ----
+    save_path: "/workspace/llm-stack/FlexPD/checkpoints/cts_state.pt"
+    save_interval: 100
+
+    # ---- 在线指标 ----
+    metrics_path: "/workspace/llm-stack/FlexPD/logs/cts/online_metrics_v4.csv"
+    details_path: "/workspace/llm-stack/FlexPD/logs/cts/online_details_v4.pkl"
+    details_flush_every: 100
+    metrics_flush_every: 10
+
+    # ---- 设备 ----
+    device: "cuda"
+
+
+task:
+  id_max: 1000000
+  store_max: 1000000
+
+pool:
+  heartbeat_timeout: 120
+  check_interval: 120
+  id_start_prefill: 1
+  id_start_decode: 201
+logging:
+  level: "INFO"

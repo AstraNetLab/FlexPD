@@ -4,9 +4,14 @@ controller:
   port: 50052
 
 scheduler:
-  default_algorithm: "random_round_robin"
-  # default_algorithm: "least_load"
-  # default_algorithm: "pso_direct"
+  default_algorithm: "dpo"
+
+  dpo:
+    checkpoint_path: "/workspace/llm-stack/FlexPD/dpo_model.pt"
+    device: "gpu"
+    sample_topk: 3
+    fallback_random: true
+
 
 task:
   id_max: 1000000
@@ -19,3 +24,11 @@ pool:
   id_start_decode: 201
 logging:
   level: "INFO"
+
+# 机器级拟合预测器（数据位于 profile/controller/profile_<机器号>/...）
+# 池级 pso_direct 与网关 SLO-aware 调度优先用拟合 TTFT/TPOT 预测耗时；
+# enabled=false 或某机器无数据时自动回退到原有静态估算，不影响正确性。
+profile:
+  enabled: true
+  root: "profile/controller"      # 相对项目根，也可写绝对路径
+  machine_map: {}                 # 可选: {"172.18.0.169": "169"}，不配则用 IP 末段推断机器号

@@ -1,0 +1,81 @@
+# Pairwise 实机测试 - Prefill 池 2 网关（运行在 170 机器，5090，region=4）
+# 角色：P2（中等 P 池，对应 simulator P2）
+# 池能力：flops=104.8, max_prompt_throughput=12749.885(池级) → 每实例 6374.9425
+# 2 个单卡实例，GPU 1 / 2（GPU 0 留给调度器）
+prefill:
+  host: "0.0.0.0"
+  port: 8021
+
+controller:
+  host: "127.0.0.1"           # Controller 在同一台机器（170）
+  port: 50052
+
+pool:
+  pool_type: "prefill"
+  advertise_host: "172.18.0.170"
+  hostname: "170"             # machine_id：与 D2 同为 170 → 同机走 PCIe
+  gpu_index: 1                # PcieSensor 采样的 GPU（该池第一张卡）
+  flops: 104.8                # TFLOPS（simulator P2 池级值）
+  mem_bw: 1792.0
+  model_name: "DeepSeek-R1-Distill-Qwen-7B"
+  region: 4
+
+heartbeat:
+  report_interval: 0.1
+  deregister_retry: 10
+  heartbeat_timeout: 120
+  check_interval: 120
+
+latency:
+  update_interval: 60
+  request_timeout: 5
+
+network:
+  sample_interval: 0.05
+  interface: null
+  max_bandwidth_mbps: 0
+
+capability:
+  max_prompt_throughput: 6374.9425    # 池级 12749.885 / 2 实例 = 每实例值
+  pcie_tx_mbps: 0
+  pcie_rx_mbps: 0
+
+vllm:
+  quiescent_throughput: 6374.9425
+
+scheduler:
+  default_algorithm: "slo_aware_prefill"
+
+task:
+  store_max: 1000000
+logging:
+  level: "INFO"
+
+# 机器级拟合预测器（数据位于 profile/controller/profile_<机器号>/...）
+# 池级 pso_direct 与网关 SLO-aware 调度优先用拟合 TTFT/TPOT 预测耗时；
+# enabled=false 或某机器无数据时自动回退到原有静态估算，不影响正确性。
+profile:
+  enabled: true
+  root: "profile/controller"      # 相对项目根，也可写绝对路径
+  machine_map: {}                 # 可选: {"172.18.0.169": "169"}，不配则用 IP 末段推断机器号
+
+# SLO-aware 二级调度缺省 SLO 阈值：请求 identifier 未携带 SLO 等级时使用
+slo:
+  default_ttft_ms: 6000
+  default_tpot_ms: 20
+  # 以下均为可选项，删除后使用相同默认值
+  pso_particles: 30
+  pso_iterations: 20
+  pso_w: 0.7
+  pso_c1: 1.4
+  pso_c2: 1.4
+  max_prefill_waiting_tokens: 4096
+  # ---- 二级调度自动策略切换（默认关闭，不影响现有行为）----
+  adaptive_enabled: false
+  adaptive_base_algorithm: "round_robin"
+  adaptive_optimized_algorithm: "slo_aware_prefill"
+  adaptive_window: 20
+  adaptive_min_samples: 10
+  adaptive_violation_threshold: 0.1
+  adaptive_recovery_threshold: 0.05
+  adaptive_min_interval_s: 5.0

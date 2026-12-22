@@ -33,31 +33,35 @@ TPOT_MAP = {40: 0, 60: 1, 80: 2, 100: 3}
 @dataclass
 class InferenceIdentifier:
     """
-    智算推理标识 (128位, 13段式布局)
+    智算推理标识 (128位, 13段式布局, v3)
     位布局 (MSB -> LSB):
     [24] prefix       : 0x200400 (固定)
     [ 8] type_code    : 0x07 (固定)
     [ 8] model_series : 模型系列
     [ 8] model_version: 模型版本
-    [12] func_req     : 1bit task + 5bit input_idx + 6bit output_idx
+    [26] func_req     : 1bit task + 1bit out_set + 11bit input_idx + 13bit output_idx
     [ 4] ttft_level   : TTFT等级
     [ 4] tpot_level   : TPOT等级
-    [ 6] loc1         : 一级定位符
-    [10] loc2         : 二级定位符
+    [ 4] loc1         : 一级定位符 (0-15)
+    [ 6] loc2         : 二级定位符 (0-63)
     [32] session_id   : 会话ID
-    [12] reserved     : 保留字段 (默认0)
+    [ 4] reserved     : 保留字段 (默认0)
+
+    token 编码：input 8 token/档（1~16384，误差 ±8）；output 1 token/档（1~8192，精确）
+    out_set=1 表示用户显式设定了 max_tokens；=0 时下游用默认输出 token 数。
     """
     model_series: int
     model_version: int
     task_bit: int          # 0=chat, 1=completion
-    input_idx: int         # 0-31
-    output_idx: int        # 0-63
-    ttft_level: int        # 0-15
-    tpot_level: int        # 0-15
-    loc1: int              # 0-63
-    loc2: int              # 0-1023
-    session_id: int        # 32-bit
-    reserved: int = 0      # 12-bit
+    output_set: int = 0    # 1=用户设定了输出长度, 0=未设定
+    input_idx: int = 0     # 0-2047
+    output_idx: int = 0    # 0-8191
+    ttft_level: int = 0    # 0-15
+    tpot_level: int = 0    # 0-15
+    loc1: int = 0          # 0-15
+    loc2: int = 0          # 0-63
+    session_id: int = 0    # 32-bit
+    reserved: int = 0      # 4-bit
     prefix: int = 0x200400
     type_code: int = 0x07
 
@@ -66,10 +70,11 @@ class InferenceIdentifier:
             raise ValueError("Invalid header")
         bounds = [
             (self.model_series, 0xFF), (self.model_version, 0xFF),
-            (self.task_bit, 1), (self.input_idx, 31), (self.output_idx, 63),
+            (self.task_bit, 1), (self.output_set, 1),
+            (self.input_idx, 2047), (self.output_idx, 8191),
             (self.ttft_level, 15), (self.tpot_level, 15),
-            (self.loc1, 63), (self.loc2, 1023),
-            (self.session_id, 0xFFFFFFFF), (self.reserved, 0xFFF),
+            (self.loc1, 15), (self.loc2, 63),
+            (self.session_id, 0xFFFFFFFF), (self.reserved, 0xF),
         ]
         for val, maxv in bounds:
             if not (0 <= val <= maxv):
@@ -77,15 +82,19 @@ class InferenceIdentifier:
 
     # ---------- 内部辅助: 打包/解包 ----------
     def _pack_int(self) -> int:
-        func_req = (self.task_bit << 11) | (self.input_idx << 6) | self.output_idx
+        # func_req = 1 task + 1 out_set + 11 input_idx + 13 output_idx = 26 bit
+        func_req = ((self.task_bit << 25)
+                    | (self.output_set << 24)
+                    | (self.input_idx << 13)
+                    | self.output_idx)
         parts = [
             (self.prefix, 24), (self.type_code, 8),
             (self.model_series, 8), (self.model_version, 8),
-            (func_req, 12),
+            (func_req, 26),
             (self.ttft_level, 4), (self.tpot_level, 4),
-            (self.loc1, 6), (self.loc2, 10),
+            (self.loc1, 4), (self.loc2, 6),
             (self.session_id, 32),
-            (self.reserved, 12),
+            (self.reserved, 4),
         ]
         val = 0
         for v, bits in parts:
@@ -106,25 +115,26 @@ class InferenceIdentifier:
         off += 8
         model_version = (value >> (128 - off - 8)) & 0xFF
         off += 8
-        func_req = (value >> (128 - off - 12)) & 0xFFF
-        off += 12
+        func_req = (value >> (128 - off - 26)) & 0x3FFFFFF
+        off += 26
         ttft_level = (value >> (128 - off - 4)) & 0xF
         off += 4
         tpot_level = (value >> (128 - off - 4)) & 0xF
         off += 4
-        loc1 = (value >> (128 - off - 6)) & 0x3F
+        loc1 = (value >> (128 - off - 4)) & 0xF
+        off += 4
+        loc2 = (value >> (128 - off - 6)) & 0x3F
         off += 6
-        loc2 = (value >> (128 - off - 10)) & 0x3FF
-        off += 10
         session_id = (value >> (128 - off - 32)) & 0xFFFFFFFF
         off += 32
-        reserved = (value >> (128 - off - 12)) & 0xFFF
+        reserved = (value >> (128 - off - 4)) & 0xF
         return cls(
             prefix=prefix, type_code=type_code,
             model_series=model_series, model_version=model_version,
-            task_bit=(func_req >> 11) & 0x1,
-            input_idx=(func_req >> 6) & 0x1F,
-            output_idx=func_req & 0x3F,
+            task_bit=(func_req >> 25) & 0x1,
+            output_set=(func_req >> 24) & 0x1,
+            input_idx=(func_req >> 13) & 0x7FF,
+            output_idx=func_req & 0x1FFF,
             ttft_level=ttft_level, tpot_level=tpot_level,
             loc1=loc1, loc2=loc2,
             session_id=session_id, reserved=reserved
@@ -179,20 +189,24 @@ class InferenceIdentifier:
         series, version = model_map[model_name]
 
         task_bit = 0 if task_type == "chat/completions" else 1
-        input_idx = min((input_len - 1) // 128, 31) if input_len > 0 else 0
-        output_idx = min((expected_len - 1) // 64, 63) if expected_len > 0 else 0
+        # 8 token/档（1~16384，误差 ±8）
+        input_idx = min(max(input_len - 1, 0) // 8, 2047) if input_len > 0 else 0
+        # 1 token/档（1~8192，精确）；expected_len<=0 表示用户未设定输出长度
+        output_set = 1 if expected_len and expected_len > 0 else 0
+        output_idx = min(max(expected_len, 1) - 1, 8191) if output_set else 0
         ttft_level = ttft_map.get(ttft_ms, 0)
         tpot_level = tpot_map.get(tpot_ms, 0)
 
         parts = list(map(int, user_ip.split('.')))
         ip_int = (parts[0] << 24) | (parts[1] << 16) | (parts[2] << 8) | parts[3]
-        loc1 = (ip_int >> 16) & 0x3F
-        loc2 = (ip_int & 0xFFFF) & 0x3FF
+        loc1 = (ip_int >> 16) & 0x0F   # 4 bit
+        loc2 = (ip_int >> 10) & 0x3F   # 6 bit
 
         return cls(
             model_series=series,
             model_version=version,
             task_bit=task_bit,
+            output_set=output_set,
             input_idx=input_idx,
             output_idx=output_idx,
             ttft_level=ttft_level,
@@ -202,6 +216,19 @@ class InferenceIdentifier:
             session_id=session_id,
             reserved=0
         )
+
+    # ---------- token 数反解 ----------
+    def decode_input_tokens(self) -> int:
+        """input_idx → 真实 token 数（区间上界，误差 ±8）"""
+        return self.input_idx * 8 + 8
+
+    def decode_output_tokens(self) -> int:
+        """output_idx → token 数（精确，仅当 output_set=1 时有意义）"""
+        return self.output_idx + 1
+
+    def effective_output_tokens(self, default_tokens: int = 256) -> int:
+        """调度计算实际使用的输出 token 数：用户设定则反解，否则用默认值"""
+        return self.decode_output_tokens() if self.output_set else int(default_tokens)
 
 # ---------- 日志配置 ----------
 logging.basicConfig(level=logging.INFO)

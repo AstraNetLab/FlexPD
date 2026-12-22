@@ -11,7 +11,8 @@ from prometheus_client.parser import text_string_to_metric_families
 class MetricCollector:
     """采集 vLLM 实例的吞吐量与运行态指标（支持 mock 模式）
 
-    本模块仅负责感知：prompt/gen 吞吐量、KV 缓存利用率、running/waiting 请求数。
+    本模块仅负责感知：prompt/gen 吞吐量、KV 缓存利用率、running/waiting 请求数，
+    以及 GPU 利用率/显存占用（pynvml，实时）。
     compute_load 与 NIC 指标已迁移至网关侧处理，此处不再感知。
     """
 
@@ -37,6 +38,38 @@ class MetricCollector:
             )
             self.monitor.start()
 
+        # GPU 实时指标（pynvml 不可用时自动降级为 0）
+        self._nvml = None
+        self._nvml_handle = None
+        self._gpu_index = int(config.instance.get("gpu_index", 0) or 0)
+        self._init_nvml()
+
+    def _init_nvml(self):
+        """初始化 NVML；失败则 GPU 指标恒为 0"""
+        try:
+            import pynvml
+            pynvml.nvmlInit()
+            self._nvml = pynvml
+            self._nvml_handle = pynvml.nvmlDeviceGetHandleByIndex(self._gpu_index)
+            logging.info(f"GPU 指标采集已启用 (index={self._gpu_index})")
+        except Exception as e:
+            self._nvml = None
+            self._nvml_handle = None
+            logging.warning(f"pynvml 不可用，GPU 指标上报 0: {e}")
+
+    def _read_gpu(self) -> Dict[str, float]:
+        """读取一次 GPU 利用率与显存占用；失败返回 0"""
+        if not self._nvml or not self._nvml_handle:
+            return {"gpu_util": 0.0, "gpu_mem_usage": 0.0}
+        try:
+            util = float(self._nvml.nvmlDeviceGetUtilizationRates(self._nvml_handle).gpu)
+            mem = self._nvml.nvmlDeviceGetMemoryInfo(self._nvml_handle)
+            mem_usage = float(mem.used) / float(mem.total) * 100.0 if mem.total else 0.0
+            return {"gpu_util": util, "gpu_mem_usage": mem_usage}
+        except Exception as e:
+            logging.debug(f"GPU 指标读取失败: {e}")
+            return {"gpu_util": 0.0, "gpu_mem_usage": 0.0}
+
     def collect(self) -> Dict[str, float]:
         """返回实例感知的原始指标，交由网关聚合计算 compute_load
 
@@ -46,7 +79,10 @@ class MetricCollector:
             kv_cache_usage:     KV 缓存利用率 (0~100)
             running_reqs:        正在运行的请求数
             waiting_reqs:       等待队列请求数
+            gpu_util:           GPU 利用率 (0~100)
+            gpu_mem_usage:      GPU 显存占用率 (0~100)
         """
+        gpu = self._read_gpu()
         if self.mock_enabled:
             return {
                 "prompt_tps": random.uniform(0, 5000),
@@ -54,6 +90,8 @@ class MetricCollector:
                 "kv_cache_usage": random.uniform(0, 100),
                 "running_reqs": random.randint(0, 16),
                 "waiting_reqs": random.randint(0, 8),
+                "gpu_util": random.uniform(0, 100),
+                "gpu_mem_usage": random.uniform(0, 100),
             }
 
         if not self.monitor:
@@ -61,6 +99,7 @@ class MetricCollector:
             return {
                 "prompt_tps": 0.0, "gen_tps": 0.0,
                 "kv_cache_usage": 0.0, "running_reqs": 0, "waiting_reqs": 0,
+                "gpu_util": gpu["gpu_util"], "gpu_mem_usage": gpu["gpu_mem_usage"],
             }
 
         prompt_tps, gen_tps = self.monitor.get_throughput()
@@ -71,11 +110,18 @@ class MetricCollector:
             "kv_cache_usage": kv_cache,
             "running_reqs": running,
             "waiting_reqs": waiting,
+            "gpu_util": gpu["gpu_util"],
+            "gpu_mem_usage": gpu["gpu_mem_usage"],
         }
 
     def stop(self):
         if self.monitor:
             self.monitor.stop()
+        if self._nvml:
+            try:
+                self._nvml.nvmlShutdown()
+            except Exception:
+                pass
 
 
 # ---------- vLLM 指标监控（吞吐量 + 运行态） ----------

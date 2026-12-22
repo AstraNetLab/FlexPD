@@ -1,0 +1,16 @@
+{
+  "n_decisions": 5000,
+  "top1_agreement_cf_vs_pso_model": 0.1514,
+  "top1_agreement_cf_vs_pso_teacher": 0.01,
+  "top1_pso_model_vs_teacher": 0.6946,
+  "top3_avg_overlap_cf_vs_pso": 1.033,
+  "top3_full_match_cf_vs_pso": 0.0,
+  "top1_and_top3_match": 0.0,
+  "cf_top1_rank_in_pso_model": {
+    "mean": 3.1828,
+    "median": 4.0,
+    "pct_in_top1": 0.1514,
+    "pct_in_top3": 0.3688,
+    "pct_outside_top3": 0.6312
+  }
+}

@@ -1,95 +1,140 @@
-"""CB 调度算法（监督学习版，无 MDP 依赖）。"""
+"""CB 调度算法，对接 SchedulerService。"""
+import asyncio
+import csv
+import logging
 import os
 import time
-import random
-import logging
-import threading
-from typing import Dict, List, Optional, Tuple
+from typing import Optional, Tuple, Dict, List
 
+import numpy as np
 import torch
 
 from controller.store.pool_info import PoolInfo, PoolType
 from controller.store.network_state import PoolNetworkState
 from controller.store.task import SchedulingTask
-from controller.scheduler.cb.config import CBConfig
-from controller.scheduler.cb.model import PDMatchingModel
-from controller.scheduler.cb.state_builder import StateBuilder, build_model_input_from_state
-from controller.scheduler.cb.reward import compute_reward_detailed
-from controller.scheduler.cb.trainer import CBTrainer, setup_logging
 
-_store = None
-_config: Optional[CBConfig] = None
-_state_builder: Optional[StateBuilder] = None
-_trainer: Optional[CBTrainer] = None
-_logger: Optional[logging.Logger] = None
-_device = None
-
-_pending: Dict[str, tuple] = {}
-_pending_lock = threading.Lock()
-_train_steps = 0
+from . import state
+from .config import CBConfig
+from .features import extract_features, compute_step_reward
+from .model import ContextualScorer, Critic
+from .buffer import ReplayBuffer, Transition
+from .trainer import CBTrainer
 
 
-def configure(store, config: CBConfig):
-    global _store, _config, _state_builder, _trainer, _logger, _device
-
-    _store = store
-    _config = config
-
-    _project_root = os.path.dirname(os.path.dirname(os.path.dirname(
-        os.path.dirname(os.path.abspath(__file__)))))
-    if config.model_path and not os.path.isabs(config.model_path):
-        config.model_path = os.path.join(_project_root, config.model_path)
-
-    save_dir = os.path.dirname(os.path.abspath(config.model_path))
-    plot_dir = config.plot_dir or save_dir
-
-    _logger = setup_logging(save_dir)
-    _logger.info("=" * 60)
-    _logger.info("配置 CB 调度器（监督学习模式）")
-
-    _device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-
-    input_dim = config.p_feat_dim + config.d_feat_dim + config.net_feat_dim + config.req_feat_dim
-    model = PDMatchingModel(
-        input_dim=input_dim,
-        hidden_dims=list(config.hidden_dims),
-        dropout=config.dropout,
-    ).to(_device)
-
-    if os.path.exists(config.model_path):
-        try:
-            model.load_state_dict(torch.load(config.model_path, map_location=_device))
-            _logger.info(f"加载已有模型: {config.model_path}")
-        except Exception as e:
-            _logger.error(f"模型加载失败: {e}")
-
-    _state_builder = StateBuilder(
-        recent_request_window=config.recent_request_window,
-        ttft_slo_ms=config.ttft_slo_ms,
-    )
-
-    _trainer = CBTrainer(model, config, _logger, _device, plot_dir)
-    if config.train_mode:
-        _trainer.start()
-
-    _logger.info(f"初始 epsilon: {config.epsilon_start}")
-    _logger.info("CB 配置完成")
-    _logger.info("=" * 60)
+_INSTANCE: Optional["Algorithm"] = None
 
 
-def is_configured() -> bool:
-    return _trainer is not None and _config is not None
-
-
-def shutdown():
-    if _trainer:
-        _trainer.stop()
+def get_instance() -> Optional["Algorithm"]:
+    return _INSTANCE
 
 
 class Algorithm:
-    def __init__(self):
-        pass
+    """CB 调度器（单例）。"""
 
+    def __new__(cls):
+        global _INSTANCE
+        if _INSTANCE is None:
+            _INSTANCE = super().__new__(cls)
+        return _INSTANCE
+
+    def __init__(self):
+        if hasattr(self, "_initialized"):
+            return
+        self._initialized = True
+
+        self.config: CBConfig = state.get_config()
+        if self.config is None:
+            raise RuntimeError("CB config not set. Call configure() first.")
+        self.store = state.get_store()
+
+        self.device = torch.device(self.config.device)
+
+        self.actor = ContextualScorer(
+            global_dim=self.config.global_dim,
+            term_dim=self.config.term_dim,
+            ctx_dim=self.config.ctx_dim,
+            hidden=self.config.hidden_dim,
+        ).to(self.device)
+
+        self.actor_deploy = ContextualScorer(
+            global_dim=self.config.global_dim,
+            term_dim=self.config.term_dim,
+            ctx_dim=self.config.ctx_dim,
+            hidden=self.config.hidden_dim,
+        ).to(self.device)
+        self.actor_deploy.load_state_dict(self.actor.state_dict())
+        self.actor_deploy.eval()
+
+        self.critic = Critic(
+            global_dim=self.config.global_dim,
+            hidden=self.config.hidden_dim,
+        ).to(self.device)
+
+        self.optimizer = torch.optim.Adam(
+            list(self.actor.parameters()) + list(self.critic.parameters()),
+            lr=self.config.learning_rate,
+        )
+
+        self.buffer = ReplayBuffer(max_size=self.config.max_buffer_size)
+        self.trainer = CBTrainer(self.actor, self.critic, self.optimizer, self.config)
+
+        self.update_count = 0
+        self._update_lock = asyncio.Lock()
+
+        os.makedirs(self.config.log_dir, exist_ok=True)
+        self.metrics_csv = os.path.join(self.config.log_dir, "training_metrics.csv")
+        self._init_metrics_csv()
+
+        self._load_checkpoint()
+
+        logging.info(
+            f"[CB] Algorithm initialized: device={self.device}, "
+            f"training_mode={self.config.training_mode}, "
+            f"sync_interval={self.config.sync_interval}, "
+            f"update_threshold={self.config.update_threshold}"
+        )
+
+    def _init_metrics_csv(self):
+        if not os.path.exists(self.metrics_csv):
+            with open(self.metrics_csv, "w", newline="") as f:
+                writer = csv.writer(f)
+                writer.writerow([
+                    "update_count", "timestamp",
+                    "slo_pass_rate", "goodput", "avg_step_reward",
+                    "avg_r_ttft", "avg_r_tpot", "avg_r_token",
+                    "policy_loss", "value_loss", "entropy",
+                ])
+
+    def _load_checkpoint(self):
+        path = self.config.checkpoint_path
+        if not path or not os.path.exists(path):
+            return
+        try:
+            ckpt = torch.load(path, map_location=self.device)
+            self.actor.load_state_dict(ckpt["actor"])
+            self.actor_deploy.load_state_dict(ckpt["actor"])
+            self.critic.load_state_dict(ckpt["critic"])
+            self.update_count = int(ckpt.get("update_count", 0))
+            logging.info(f"[CB] Loaded checkpoint from {path}")
+        except Exception as e:
+            logging.warning(f"[CB] Failed to load checkpoint: {e}")
+
+    def _save_checkpoint(self):
+        path = self.config.checkpoint_path
+        if not path:
+            return
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            torch.save({
+                "actor": self.actor.state_dict(),
+                "critic": self.critic.state_dict(),
+                "update_count": self.update_count,
+            }, path)
+            logging.info(f"[CB] Saved checkpoint to {path}")
+        except Exception as e:
+            logging.error(f"[CB] Failed to save checkpoint: {e}")
+
+    # ==================== 核心选择 ====================
     def select(
         self,
         prefill_pools: List[PoolInfo],
@@ -100,123 +145,169 @@ class Algorithm:
         if not prefill_pools or not decode_pools:
             return None, None
 
-        if not is_configured():
-            return random.choice(prefill_pools), random.choice(decode_pools)
-
-        global _train_steps
-
-        _state_builder.update_request_window(task)
-        state = _state_builder.build_state(prefill_pools, decode_pools, network_states, task)
-        if state is None:
-            return None, None
-
         M, N = len(prefill_pools), len(decode_pools)
-        action_space = M * N
 
-        # ε-greedy 探索
-        epsilon = _trainer.get_epsilon(_train_steps)
-        if random.random() < epsilon:
-            action = random.randrange(action_space)
-            _logger.debug(f"随机探索 action={action}, eps={epsilon:.3f}")
+        try:
+            global_state, terms, mask, shape = extract_features(
+                task.identifier, prefill_pools, decode_pools, network_states, self.config
+            )
+        except Exception as e:
+            logging.exception(f"[CB] extract_features failed: {e}")
+            return prefill_pools[0], decode_pools[0]
+
+        g_t = torch.tensor(global_state, dtype=torch.float32, device=self.device).unsqueeze(0)
+        p_t = torch.tensor(terms, dtype=torch.float32, device=self.device).unsqueeze(0)
+        m_t = torch.tensor(mask, dtype=torch.bool, device=self.device).unsqueeze(0)
+
+        infer_actor = self.actor if self.config.training_mode else self.actor_deploy
+        infer_actor.eval()
+
+        with torch.no_grad():
+            scores = infer_actor(g_t, p_t)
+            scores = scores.masked_fill(~m_t, -1e9)
+            value = float(self.critic(g_t).item())
+
+        # 纯策略采样，无 ε-greedy，保证 log_prob 与采样分布一致
+        if self.config.training_mode:
+            probs = torch.softmax(scores, dim=-1)
+            dist = torch.distributions.Categorical(probs)
+            action_idx = int(dist.sample().item())
         else:
-            with torch.no_grad():
-                pair_input = build_model_input_from_state(state).to(_device)
-                scores = _trainer.get_inference_model()(pair_input)
-                action = int(torch.argmax(scores).item())
+            action_idx = int(torch.argmax(scores, dim=-1).item())
 
-        # 记录 epsilon（用于绘图）
-        _trainer.record_epsilon(epsilon)
+        probs_np = torch.softmax(scores, dim=-1)[0].detach().cpu().numpy()
+        log_prob = float(np.log(probs_np[action_idx] + 1e-9))
 
-        # 并发控制 + 记录 pending（CB 只需要 state 和 action，不需要 next_state）
-        with _pending_lock:
-            now = time.time()
-            expired = [ip for ip, (_, _, ts, _) in _pending.items() if now - ts > _config.pending_timeout]
-            for ip in expired:
-                _pending.pop(ip, None)
+        i = action_idx // N
+        j = action_idx % N
 
-            if len(_pending) >= _config.max_pending_actions:
-                _logger.warning(f"Pending 超限 ({len(_pending)}), 随机选择")
-                i = random.randrange(M)
-                j = random.randrange(N)
-                return prefill_pools[i], decode_pools[j]
+        if self.config.training_mode:
+            trans = Transition(
+                task_id=task.task_id,
+                user_ip=task.user_ip,
+                global_state=global_state,
+                terms=terms,
+                mask=mask,
+                shape=shape,
+                action_idx=action_idx,
+                log_prob=log_prob,
+                value=value,
+                input_tokens=int(task.identifier.input_idx) + 1,
+                output_tokens=int(task.identifier.output_idx) + 1,
+                timestamp=time.time(),
+            )
+            self.buffer.add(trans)
 
-            _pending[task.user_ip] = (state, action, time.time(), task)
-
-        _train_steps += 1
-
-        i = action // N
-        j = action % N
         return prefill_pools[i], decode_pools[j]
 
+    # ==================== 反馈 ====================
     async def receive_reward(self, user_ip: str, ttft: float, tpot: float):
-        if not is_configured():
+        if not self.config.training_mode:
             return
 
-        with _pending_lock:
-            entry = _pending.pop(user_ip, None)
-
-        if entry is None:
-            _logger.warning(f"未知 user_ip: {user_ip}")
+        trans = self.buffer.fill_reward(user_ip, ttft, tpot)
+        if trans is None:
             return
 
-        state, action, timestamp, task = entry
+        r_step, info = compute_step_reward(
+            ttft, tpot, trans.input_tokens, trans.output_tokens, self.config
+        )
+        trans.step_reward = r_step
+        trans.reward = r_step
+        trans.r_ttft = info["r_ttft"]
+        trans.r_tpot = info["r_tpot"]
+        trans.r_token = info["r_token"]
+        trans.slo_pass = (
+            trans.ttft is not None and trans.ttft <= self.config.ttft_slo
+            and trans.tpot is not None and trans.tpot <= self.config.tpot_slo_ms
+        )
 
-        if time.time() - timestamp > _config.pending_timeout:
-            _logger.debug(f"超时丢弃: {user_ip}")
+        if self.buffer.ready_count() >= self.config.update_threshold:
+            await self._maybe_update()
+
+    async def _maybe_update(self):
+        async with self._update_lock:
+            if self.buffer.ready_count() < self.config.update_threshold:
+                return
+            try:
+                await self._do_update()
+            except Exception as e:
+                logging.exception(f"[CB] Update failed: {e}")
+
+    async def _do_update(self):
+        transitions = self.buffer.get_ready_sorted()
+        if len(transitions) < 2:
             return
 
-        # ===== 从 state 中提取排名数据 =====
-        req_rank = state['req_feat'][0].item()
-        M = state['p_feat'].shape[0]
-        N = state['d_feat'].shape[0]
-        i = action // N
-        j = action % N
+        # 只统计指标，不加 episode bonus
+        slo_pass_count = sum(1 for t in transitions if t.slo_pass)
+        slo_pass_rate = slo_pass_count / len(transitions)
 
-        p_flops_rank = state['p_feat'][i][0].item()
-        p_load = state['p_feat'][i][1].item()
-        d_membw_rank = state['d_feat'][j][0].item()
-        d_load = state['d_feat'][j][1].item()
-        latency_rank = state['net_feat'][i][j][0].item()
-        bandwidth_rank = state['net_feat'][i][j][1].item()
-        # ======================================
-
-        # ===== 计算奖励 =====
-        detail = compute_reward_detailed(
-            ttft_ms=ttft, tpot_ms=tpot,
-            ttft_slo_ms=_config.ttft_slo_ms,
-            tpot_slo_ms=_config.tpot_slo_ms,
-            ttft_weight=_config.ttft_weight,
-            tpot_weight=_config.tpot_weight,
-            req_rank=req_rank,
-            p_flops_rank=p_flops_rank,
-            p_load=p_load,
-            d_membw_rank=d_membw_rank,
-            d_load=d_load,
-            latency_rank=latency_rank,
-            bandwidth_rank=bandwidth_rank,
-            pso_reward_weight=getattr(_config, 'pso_reward_weight', 0.35),
+        total_slo_tokens = sum(
+            t.input_tokens + t.output_tokens for t in transitions if t.slo_pass
         )
-        reward = detail['reward']
-        # =====================
+        duration = transitions[-1].timestamp - transitions[0].timestamp
+        goodput = total_slo_tokens / max(duration, 1e-6)
 
-        # 入队训练（无 next_state，无 done）
-        epsilon = _trainer.get_epsilon(_trainer.train_steps)
-        _trainer.enqueue(
-            state=state,
-            action=action,
-            reward=reward,
-            ttft=ttft,
-            tpot=tpot,
-            ttft_ratio=detail['ttft_ratio'],
-            tpot_ratio=detail['tpot_ratio'],
-            epsilon=epsilon,
+        avg_step_reward = float(np.mean([t.step_reward for t in transitions]))
+        avg_r_ttft = float(np.mean([t.r_ttft for t in transitions]))
+        avg_r_tpot = float(np.mean([t.r_tpot for t in transitions]))
+        avg_r_token = float(np.mean([t.r_token for t in transitions]))
+
+        info = await asyncio.to_thread(self.trainer.update, transitions)
+
+        # 只删本次用过的 transition
+        used_task_ids = {t.task_id for t in transitions}
+        self.buffer.remove_by_ids(used_task_ids)
+
+        self.update_count += 1
+
+        logging.info(
+            f"[CB] Update #{self.update_count} | "
+            f"SLO={slo_pass_rate:.3f} goodput={goodput:.1f} | "
+            f"r_step={avg_step_reward:.3f} (ttft={avg_r_ttft:.3f} tpot={avg_r_tpot:.3f} token={avg_r_token:.3f}) | "
+            f"ploss={info['policy_loss']:.4f} vloss={info['value_loss']:.4f} "
+            f"ent={info['entropy']:.4f}"
         )
 
-        _logger.info(
-            f"收到奖励: {user_ip} | reward={reward:.4f} | "
-            f"TTFT={ttft:.1f}ms (ratio={detail['ttft_ratio']:.2f}) | "
-            f"TPOT={tpot:.1f}ms (ratio={detail['tpot_ratio']:.2f}) | "
-            f"pso_score={detail['pso_score']:.3f} | "
-            f"ability={detail['ability_match']:.3f} | "
-            f"load={detail['load_score']:.3f} | net={detail['network_score']:.3f}"
-        )
+        self._append_metrics({
+            "update_count": self.update_count,
+            "timestamp": time.time(),
+            "slo_pass_rate": slo_pass_rate,
+            "goodput": goodput,
+            "avg_step_reward": avg_step_reward,
+            "avg_r_ttft": avg_r_ttft,
+            "avg_r_tpot": avg_r_tpot,
+            "avg_r_token": avg_r_token,
+            "policy_loss": info["policy_loss"],
+            "value_loss": info["value_loss"],
+            "entropy": info["entropy"],
+        })
+
+        # 同步部署策略
+        if self.update_count % self.config.sync_interval == 0:
+            self.actor_deploy.load_state_dict(self.actor.state_dict())
+            logging.info(f"[CB] Synced deploy actor at update {self.update_count}")
+
+        if self.update_count % self.config.save_every_updates == 0:
+            self._save_checkpoint()
+
+    def _append_metrics(self, row: Dict):
+        try:
+            with open(self.metrics_csv, "a", newline="") as f:
+                writer = csv.writer(f)
+                writer.writerow([
+                    row["update_count"], row["timestamp"],
+                    row["slo_pass_rate"], row["goodput"], row["avg_step_reward"],
+                    row["avg_r_ttft"], row["avg_r_tpot"], row["avg_r_token"],
+                    row["policy_loss"], row["value_loss"], row["entropy"],
+                ])
+        except Exception as e:
+            logging.error(f"[CB] Failed to write metrics: {e}")
+
+    def shutdown(self):
+        try:
+            self._save_checkpoint()
+        except Exception:
+            pass
+        logging.info("[CB] Algorithm shutdown")

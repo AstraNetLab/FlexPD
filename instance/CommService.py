@@ -34,7 +34,9 @@ async def deregister_with_pool(pool_url: str, instance_id: int, ip: str, port: i
 async def report_status_to_pool(pool_url: str, instance_id: int, ip: str, port: int,
                                 prompt_tps: float, gen_tps: float,
                                 kv_cache_usage: float, running_reqs: int,
-                                waiting_reqs: int) -> bool:
+                                waiting_reqs: int,
+                                gpu_util: float = 0.0,
+                                gpu_mem_usage: float = 0.0) -> bool:
     """上报实例感知的原始指标给池网关（compute_load 由网关聚合计算）"""
     payload = {
         "instance_id": instance_id,
@@ -45,6 +47,8 @@ async def report_status_to_pool(pool_url: str, instance_id: int, ip: str, port: 
         "kv_cache_usage": kv_cache_usage,
         "running_reqs": running_reqs,
         "waiting_reqs": waiting_reqs,
+        "gpu_util": gpu_util,
+        "gpu_mem_usage": gpu_mem_usage,
     }
     timeout = aiohttp.ClientTimeout(total=5)
     async with aiohttp.ClientSession(timeout=timeout) as session:

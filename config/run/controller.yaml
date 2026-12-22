@@ -1,0 +1,89 @@
+# Pairwise 实机测试 - 控制器（运行在 170 机器，端口 50052）
+# 拓扑：
+#   169(5090,region3) ── P1(双卡×2实例) + D1(双卡×2实例)   [最强，同机PCIe]
+#   170(5090,region4) ── P2(单卡×2实例) + D2(单卡×2实例)   [中等，同机PCIe] + Controller + UserGateway
+#   166(3090,region1) ── P3(单卡×2实例)                     [最弱P]
+#   167(3090,region2) ── D3(单卡×2实例)                     [最弱D]
+#
+# 池能力参数取自 simulator_v2/controller/controller_bandwidth_simulation.py（训练时拓扑）：
+#   P1: flops=209.6, max_prompt_throughput=25499.77 (池级，2实例)
+#   P2: flops=104.8, max_prompt_throughput=12749.885
+#   P3: flops=35.58, max_prompt_throughput=5646.747
+#   D1: mem_bw=3584.0, max_decode_req_num=256
+#   D2: mem_bw=1792.0, max_decode_req_num=128
+#   D3: mem_bw=936.0,  max_decode_req_num=32
+# 主系统网关配置中的 max_prompt_throughput / max_decode_req_num 是"每实例"值，
+# 网关会自动 × instance_count，因此配置值 = 池级值 / 2。
+controller:
+  host: "0.0.0.0"
+  port: 50052
+
+scheduler:
+  default_algorithm: "pointwise"
+
+  # PairwiseV2 Scorer 一级调度配置（老版 simulator_v2 训练产物，5+10 维特征）
+  pairwisev2:
+    checkpoint_path: "/workspace/llm-stack/FlexPD/simulator_v2/checkpoints_ddqn/scorer_ep240.pt"
+    device: "cuda"                       # 170 上 GPU 0 专用于调度器推理
+    request_rank_window: 300             # 必须与 simulator_v2 训练侧一致
+    topk: 1                              # 贪心（=1），避免惊群
+    fallback_algorithm: "pso_direct"     # 模型加载/推理异常时回退
+
+  # PairwiseV3 Scorer 一级调度配置（simulator_v3 训练产物，5+6 维特征，feature_version=6）
+  pairwisev3:
+    checkpoint_path: "/workspace/llm-stack/FlexPD/simulator_v3/checkpoints_ddqn/latest.pt"
+    # 可选权重：simulator_v3 下三个 checkpoint 目录的模型 feature_version 均为 6，可直接互换
+    #   /workspace/llm-stack/FlexPD/simulator_v3/checkpoints/latest.pt      （pairwise / RankNet 训练）
+    #   /workspace/llm-stack/FlexPD/simulator_v3/checkpoints_cf/latest.pt  （counterfactual 训练）
+    #   /workspace/llm-stack/FlexPD/simulator_v3/checkpoints_cf/best.pt    （counterfactual 最优）
+    #   /workspace/llm-stack/FlexPD/simulator_v3/checkpoints_ddqn/best.pt  （DDQN 最优）
+    device: "cuda"                       # 170 上 GPU 0 专用于调度器推理
+    request_rank_window: 500             # 必须与 simulator_v3 训练侧一致（rl_env.REQUEST_RANK_WINDOW=500）
+    topk: 1                              # 贪心（=1），避免惊群
+    fallback_algorithm: "pso_direct"     # 模型加载/推理异常时回退
+
+  # Pairwise Scorer 一级调度配置（新版 5+9 维特征，保留用于对比/回切）
+  pairwise:
+    checkpoint_path: "/workspace/llm-stack/FlexPD/simulator/checkpoints_ddqn/latest.pt"
+    device: "cuda"                       # 170 上 GPU 0 专用于调度器推理
+    request_rank_window: 500             # 与训练侧/PSO 一致
+    topk: 1                              # 贪心（=1），避免惊群
+    fallback_algorithm: "pso_direct"     # 模型加载/推理异常时回退
+
+  # Pointwise Scorer 一级调度配置（simulator_v5 训练产物，v6 11 维逐候选特征）
+  # 与 Pairwise 的差别：不再拆 state/pair 双塔，直接对每个 (P 池, D 池) 候选打一个分数，
+  # 参数量与候选数无关，换拓扑不需要改结构。
+  pointwise:
+    checkpoint_path: "/workspace/llm-stack/FlexPD/simulator_v5/checkpoints_pointwise/seed777.pt"
+    device: "cuda"                       # 170 上 GPU 0 专用于调度器推理
+    topk: 1                              # 贪心（=1）；>1 时在 topk 内随机，避免惊群
+    fallback_algorithm: "pso_direct"     # 模型加载/推理异常时回退
+    # ---- 调度日志：记录每个候选的原始指标、模型输入（含标准化前后）、模型分数、最终结果 ----
+    log_enabled: false                   # 总开关，默认关闭（关闭时零开销）
+    log_path: "/workspace/llm-stack/FlexPD/logs/pointwise_schedule.jsonl"
+    log_every_n: 1                       # 采样粒度：每 N 次调度记录 1 条（1=每条都记）
+    log_flush_every_n: 64                # 落盘粒度：每 N 条记录统一写文件，降低 I/O 抖动
+    log_flush_interval_s: 5.0            # 兜底：超过 5s 未落盘则强制写一次
+    log_feature_names: true              # 文件首行写一次特征名 meta
+    log_only_pairs: []                   # 可选过滤，例如 ["10.0.0.1:8000->10.0.0.2:8000"]
+
+task:
+  id_max: 1000000
+  store_max: 1000000
+
+pool:
+  heartbeat_timeout: 120
+  check_interval: 120
+  id_start_prefill: 1
+  id_start_decode: 201
+
+logging:
+  level: "INFO"
+
+# 机器级拟合预测器（数据位于 profile/controller/profile_<机器号>/...）
+# 池级 pso_direct 与网关 SLO-aware 调度优先用拟合 TTFT/TPOT 预测耗时；
+# enabled=false 或某机器无数据时自动回退到原有静态估算，不影响正确性。
+profile:
+  enabled: true
+  root: "profile/controller"      # 相对项目根，也可写绝对路径
+  machine_map: {}                 # 可选: {"172.18.0.169": "169"}，不配则用 IP 末段推断机器号

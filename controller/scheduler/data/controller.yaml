@@ -1,0 +1,30 @@
+# 3P3D 分布式配置 - 控制器（运行在 170 机器，端口 50052）
+controller:
+  host: "0.0.0.0"
+  port: 50052
+
+scheduler:
+  default_algorithm: "data"
+
+  data:
+    collector_name: "fitness_hand_tuned"   # 选哪个调度器
+    top_k: 3                               # ★ 新增：1=argmax；>1=top-K 采样
+    save_path: "/workspace/llm-stack/FlexPD/entrypoints/data/collected"
+    save_every: 2000                       # 从 500 调大，减少落盘干扰
+    max_per_file: 5000
+    ttft_slo: 6.0
+    tpot_slo: 20.0
+    seed: 42
+    experiment_tag: "exp_v1"
+
+task:
+  id_max: 1000000
+  store_max: 1000000
+
+pool:
+  heartbeat_timeout: 120
+  check_interval: 120
+  id_start_prefill: 1
+  id_start_decode: 201
+logging:
+  level: "INFO"

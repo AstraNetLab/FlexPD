@@ -80,7 +80,7 @@ async def get_or_build_identifier(
     if header_region:
         try:
             region = int(header_region)
-            if not (0 <= region <= 63):
+            if not (0 <= region <= 15):
                 logging.warning(f"Invalid X-Region={header_region}, fallback to IP-based")
                 region = None
         except ValueError:
@@ -142,7 +142,7 @@ async def get_or_build_identifier(
             model_name=model_name or "DeepSeek-R1-Distill-Qwen-7B",
             task_type=task_type,
             input_len=max(input_len, 1),
-            expected_len=expected_len,  # 0 表示未设置，标识中 output_idx = 0
+            expected_len=expected_len,  # 0 表示未设置：标识置 output_set=0，下游用默认输出 token 数
             user_ip=actual_user_ip,
             session_id=current_sid,
             region=region,

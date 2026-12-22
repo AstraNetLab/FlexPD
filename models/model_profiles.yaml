@@ -1,0 +1,66 @@
+# ============================================================
+# model_profiles.yaml
+#
+# KV 传输量模型参数（供控制器计算 P-D 之间 KV Cache 传输时间）
+#
+# 每 token 的 KV 字节数公式：
+#   kv_bytes_per_token = num_hidden_layers * 2 * num_kv_heads * head_dim * dtype_bytes
+#   （乘 2 是因为 Key 与 Value 各一份）
+#
+# 传输时间（毫秒）：
+#   transfer_bytes = input_tokens * kv_bytes_per_token * compress_factor
+#   time_ms = transfer_bytes * 8 / (bandwidth_mbps * 1000)
+#
+# 实测脚本：utils/measure_capability.py（测量网卡/PCIe 能力，用于校验这里的取值）
+# ============================================================
+
+defaults:
+  # 用户未显式设定 max_tokens 时，调度计算使用的默认输出 token 数
+  default_output_tokens: 256
+  # 默认模型（标识里模型名未在下面登记时使用）
+  default_model: "DeepSeek-R1-Distill-Qwen-7B"
+  # 未知模型兜底：DeepSeek-R1-Distill-Qwen-7B 的 KV 大小（bytes/token）
+  unknown_kv_bytes_per_token: 57344
+
+models:
+  DeepSeek-R1-Distill-Qwen-1.5B:
+    num_hidden_layers: 28
+    num_kv_heads: 2
+    head_dim: 128
+    dtype_bytes: 2
+    compress_factor: 1.0        # 1.0 = 不做压缩
+
+  DeepSeek-R1-Distill-Qwen-7B:
+    num_hidden_layers: 28
+    num_kv_heads: 4
+    head_dim: 128
+    dtype_bytes: 2
+    compress_factor: 1.0
+
+  DeepSeek-R1-Distill-Qwen-14B:
+    num_hidden_layers: 48
+    num_kv_heads: 8
+    head_dim: 128
+    dtype_bytes: 2
+    compress_factor: 1.0
+
+  Qwen2.5-7B-Instruct:
+    num_hidden_layers: 28
+    num_kv_heads: 4
+    head_dim: 128
+    dtype_bytes: 2
+    compress_factor: 1.0
+
+  Qwen2.5-14B-Instruct:
+    num_hidden_layers: 48
+    num_kv_heads: 8
+    head_dim: 128
+    dtype_bytes: 2
+    compress_factor: 1.0
+
+  Meta-Llama-3-70B-Instruct:
+    num_hidden_layers: 80
+    num_kv_heads: 8
+    head_dim: 128
+    dtype_bytes: 2
+    compress_factor: 1.0

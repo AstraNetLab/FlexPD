@@ -45,10 +45,16 @@ class NicSensor:
     """网关侧网卡指标感知器：后台线程持续采样，get() 读取最新结果"""
 
     def __init__(self, bind_ip: Optional[str] = None, interface: Optional[str] = None,
-                 sample_interval: float = 0.05):
+                 sample_interval: float = 0.05, max_bandwidth_hint: Optional[float] = None):
         self.sample_interval = max(0.01, sample_interval)
         self.iface = select_interface(bind_ip, interface)
-        self.max_bandwidth = nic_speed_mbps(self.iface) if self.iface else 0.0
+        # 最大带宽优先级：配置文件手填 > 系统网卡标称速率
+        # （容器/虚拟网卡下 psutil 常读不到 speed，此时需手填 max_bandwidth_mbps）
+        detected = nic_speed_mbps(self.iface) if self.iface else 0.0
+        if max_bandwidth_hint and float(max_bandwidth_hint) > 0:
+            self.max_bandwidth = float(max_bandwidth_hint)
+        else:
+            self.max_bandwidth = detected
         if not self.iface:
             logging.warning(f"网关 NicSensor 未找到网卡(bind_ip={bind_ip}, interface={interface})，NIC 指标将上报 0")
 

@@ -1,0 +1,62 @@
+# Pairwise 实机测试 - Decode 池 1 网关（运行在 169 机器，5090，region=3）
+# 角色：D1（最强 D 池，对应 simulator D1）
+# 池能力：mem_bw=3584.0, max_decode_req_num=256(池级) → 每实例 128
+# 2 个双卡实例（TP=2），GPU 4,5 / 6,7
+decode:
+  host: "0.0.0.0"
+  port: 8012
+
+controller:
+  host: "172.18.0.170"
+  port: 50052
+
+pool:
+  pool_type: "decode"
+  advertise_host: "172.18.0.169"
+  hostname: "169"             # machine_id：与 P1 同为 169 → 同机走 PCIe
+  gpu_index: 4                # PcieSensor 采样的 GPU（该池第一张卡）
+  flops: 209.6
+  mem_bw: 3584.0              # GB/s（simulator D1 池级值）
+  model_name: "DeepSeek-R1-Distill-Qwen-7B"
+  region: 3
+
+heartbeat:
+  report_interval: 0.1
+  deregister_retry: 10
+  heartbeat_timeout: 120
+  check_interval: 120
+
+network:
+  sample_interval: 0.05
+  interface: null
+  max_bandwidth_mbps: 0
+
+capability:
+  max_decode_req_num: 128     # 池级 256 / 2 实例 = 每实例值
+  pcie_tx_mbps: 0
+  pcie_rx_mbps: 0
+
+vllm:
+  max_decode_req_num: 128
+
+scheduler:
+  default_algorithm: "slo_aware_decode"
+
+task:
+  store_max: 1000000
+logging:
+  level: "INFO"
+
+# 机器级拟合预测器（数据位于 profile/controller/profile_<机器号>/...）
+# 池级 pso_direct 与网关 SLO-aware 调度优先用拟合 TTFT/TPOT 预测耗时；
+# enabled=false 或某机器无数据时自动回退到原有静态估算，不影响正确性。
+profile:
+  enabled: true
+  root: "profile/controller"      # 相对项目根，也可写绝对路径
+  machine_map: {}                 # 可选: {"172.18.0.169": "169"}，不配则用 IP 末段推断机器号
+
+# SLO-aware 二级调度缺省 SLO 阈值：请求 identifier 未携带 SLO 等级时使用
+slo:
+  default_ttft_ms: 6000
+  default_tpot_ms: 20
+  default_output_tokens: 256  # 可选；缺省也是 256

@@ -13,6 +13,7 @@ import time
 import threading
 import uuid
 import logging
+from dataclasses import dataclass
 from collections import deque
 from typing import Optional, List, Tuple
 
@@ -460,9 +461,23 @@ async def run_test():
     print(f"  - Prompt TPS: 平均 {avg_prompt_tps:.2f}, 峰值 {peak_prompt_tps:.2f}")
     print(f"  - Gen TPS:     平均 {avg_gen_tps:.2f}, 峰值 {peak_gen_tps:.2f}")
     print(f"  - Total TPS:   平均 {avg_total_tps:.2f}, 峰值 {peak_total_tps:.2f}")
-    print("\n推荐的感知基线（峰值吞吐量）:")
-    print(f"  >>  基线 Total TPS = {peak_total_tps:.2f} tokens/s  <<")
-    print("（您可以将此值设置为配置中的 quiescent_throughput 或类似参数）")
+
+    # 输出可直接填入网关 yaml 的池基准值
+    # prefill: 用稳定阶段的输入吞吐量峰值（prompt TPS）
+    # decode : 用并发请求数（DECODE_CONCURRENCY）
+    print("\n请将以下内容填入对应网关 yaml：")
+    print("-" * 60)
+    if TEST_MODE.lower() == "prefill":
+        print("capability:")
+        print(f"  max_prompt_throughput: {int(peak_prompt_tps)}   # prefill 池处理能力基准 (tokens/s)")
+        print("vllm:")
+        print(f"  quiescent_throughput: {int(peak_prompt_tps)}    # 与上面保持一致")
+    else:
+        print("capability:")
+        print(f"  max_decode_req_num: {DECODE_CONCURRENCY}   # decode 池并发能力基准 (个)")
+        print("vllm:")
+        print(f"  max_decode_req_num: {DECODE_CONCURRENCY}    # 与上面保持一致")
+    print("-" * 60)
 
     plot_throughput(sample_timestamps, sample_prompt_tps, sample_gen_tps, sample_total_tps)
 

@@ -1,0 +1,23 @@
+{
+  "4.0": {
+    "qps": 4.0,
+    "requests": 1000,
+    "duration_s": 260.15870080255314,
+    "goodput_tokens_per_second": 4892.459856516583,
+    "slo_rate_no_e2e": 0.768,
+    "goodput_requests_per_second": 2.9520442623322904,
+    "ttft_avg_ms": 218.6384573120494,
+    "ttft_p99_ms": 1255.17296280351,
+    "tpot_p99_ms": 23.102722181690826,
+    "cross_pair_ratio": 0.703,
+    "goodput_client": 4892.459856516583,
+    "slo_client": 0.768,
+    "ttft_client_p99_ms": 5037.827545206263,
+    "goodput_client_std": 0.0,
+    "slo_client_std": 0.0,
+    "ttft_client_p99_ms_std": 0.0,
+    "tpot_p99_ms_std": 0.0,
+    "cross_pair_ratio_std": 0.0,
+    "duration_s_std": 0.0
+  }
+}

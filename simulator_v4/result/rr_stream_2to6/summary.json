@@ -1,0 +1,146 @@
+{
+  "2.0": {
+    "round_robin": {
+      "slo_rate_no_e2e": 0.8266666666666667,
+      "slo_rate_no_e2e__std": 0.021939310229205734,
+      "goodput_tokens": 963493.0,
+      "goodput_tokens__std": 35728.40416251473,
+      "goodput_tokens_per_second": 1908.6971951977368,
+      "goodput_tokens_per_second__std": 78.53563777526855,
+      "goodput_requests_per_second": 1.6376163991005874,
+      "goodput_requests_per_second__std": 0.05126130463111628,
+      "ttft_avg_ms": 2354.7631247160375,
+      "ttft_avg_ms__std": 37.899508572445015,
+      "ttft_p99_ms": 11543.964308361303,
+      "ttft_p99_ms__std": 317.55475309437486
+    }
+  },
+  "2.5": {
+    "round_robin": {
+      "slo_rate_no_e2e": 0.7559999999999999,
+      "slo_rate_no_e2e__std": 0.025357444666211953,
+      "goodput_tokens": 881020.3333333334,
+      "goodput_tokens__std": 30823.87855759449,
+      "goodput_tokens_per_second": 2161.7638293301898,
+      "goodput_tokens_per_second__std": 96.17687486752773,
+      "goodput_requests_per_second": 1.85502788912565,
+      "goodput_requests_per_second__std": 0.08132383694090389,
+      "ttft_avg_ms": 3035.8918733413625,
+      "ttft_avg_ms__std": 63.190589967835415,
+      "ttft_p99_ms": 15309.470002151958,
+      "ttft_p99_ms__std": 810.9400303387397
+    }
+  },
+  "3.0": {
+    "round_robin": {
+      "slo_rate_no_e2e": 0.6426666666666666,
+      "slo_rate_no_e2e__std": 0.013576941236277546,
+      "goodput_tokens": 752325.3333333334,
+      "goodput_tokens__std": 37070.10022016845,
+      "goodput_tokens_per_second": 2165.8582133557143,
+      "goodput_tokens_per_second__std": 106.68445505353326,
+      "goodput_requests_per_second": 1.850454777383158,
+      "goodput_requests_per_second__std": 0.05364676317178613,
+      "ttft_avg_ms": 4825.678996647318,
+      "ttft_avg_ms__std": 147.75202799089703,
+      "ttft_p99_ms": 22425.409617765134,
+      "ttft_p99_ms__std": 1868.1019672879752
+    }
+  },
+  "3.5": {
+    "round_robin": {
+      "slo_rate_no_e2e": 0.551,
+      "slo_rate_no_e2e__std": 0.009643650760992963,
+      "goodput_tokens": 658116.6666666666,
+      "goodput_tokens__std": 21158.346257052635,
+      "goodput_tokens_per_second": 1963.0839710337223,
+      "goodput_tokens_per_second__std": 94.42200568295421,
+      "goodput_requests_per_second": 1.6436227320828198,
+      "goodput_requests_per_second__std": 0.06755936156115075,
+      "ttft_avg_ms": 9853.030587317391,
+      "ttft_avg_ms__std": 758.6938246997751,
+      "ttft_p99_ms": 49244.50002354333,
+      "ttft_p99_ms__std": 2969.625708563253
+    }
+  },
+  "4.0": {
+    "round_robin": {
+      "slo_rate_no_e2e": 0.48233333333333334,
+      "slo_rate_no_e2e__std": 0.024501700621249397,
+      "goodput_tokens": 591511.0,
+      "goodput_tokens__std": 35944.67775624091,
+      "goodput_tokens_per_second": 1771.849405400612,
+      "goodput_tokens_per_second__std": 145.02738584098574,
+      "goodput_requests_per_second": 1.4447762029644806,
+      "goodput_requests_per_second__std": 0.10742686804944504,
+      "ttft_avg_ms": 15655.406577467487,
+      "ttft_avg_ms__std": 274.04179146783787,
+      "ttft_p99_ms": 79840.25434134355,
+      "ttft_p99_ms__std": 5204.432671890363
+    }
+  },
+  "4.5": {
+    "round_robin": {
+      "slo_rate_no_e2e": 0.422,
+      "slo_rate_no_e2e__std": 0.020074859899884716,
+      "goodput_tokens": 525070.3333333334,
+      "goodput_tokens__std": 31782.662197074264,
+      "goodput_tokens_per_second": 1577.8165435549988,
+      "goodput_tokens_per_second__std": 138.35931339515025,
+      "goodput_requests_per_second": 1.2678630844418721,
+      "goodput_requests_per_second__std": 0.09673820565470653,
+      "ttft_avg_ms": 21033.558829857862,
+      "ttft_avg_ms__std": 50.51028211349668,
+      "ttft_p99_ms": 103725.50308342157,
+      "ttft_p99_ms__std": 5668.642523279964
+    }
+  },
+  "5.0": {
+    "round_robin": {
+      "slo_rate_no_e2e": 0.3423333333333334,
+      "slo_rate_no_e2e__std": 0.010115993936995657,
+      "goodput_tokens": 440079.3333333333,
+      "goodput_tokens__std": 12604.61702446105,
+      "goodput_tokens_per_second": 1324.6188150092842,
+      "goodput_tokens_per_second__std": 75.21336098903862,
+      "goodput_requests_per_second": 1.030253505994679,
+      "goodput_requests_per_second__std": 0.055240501870546944,
+      "ttft_avg_ms": 26533.736552614133,
+      "ttft_avg_ms__std": 351.0456261284427,
+      "ttft_p99_ms": 123391.18808854977,
+      "ttft_p99_ms__std": 5613.201477834557
+    }
+  },
+  "5.5": {
+    "round_robin": {
+      "slo_rate_no_e2e": 0.2996666666666667,
+      "slo_rate_no_e2e__std": 0.010408329997330674,
+      "goodput_tokens": 397529.6666666667,
+      "goodput_tokens__std": 6390.360735774885,
+      "goodput_tokens_per_second": 1197.8944343448902,
+      "goodput_tokens_per_second__std": 27.869757415383887,
+      "goodput_requests_per_second": 0.9026924248498752,
+      "goodput_requests_per_second__std": 0.019849170303972784,
+      "ttft_avg_ms": 32064.37312905239,
+      "ttft_avg_ms__std": 252.89872041502554,
+      "ttft_p99_ms": 139487.51353649524,
+      "ttft_p99_ms__std": 5790.260090460959
+    }
+  },
+  "6.0": {
+    "round_robin": {
+      "slo_rate_no_e2e": 0.2816666666666667,
+      "slo_rate_no_e2e__std": 0.023007245235649856,
+      "goodput_tokens": 379626.0,
+      "goodput_tokens__std": 16626.555055091838,
+      "goodput_tokens_per_second": 1144.7959170267702,
+      "goodput_tokens_per_second__std": 27.88682741477461,
+      "goodput_requests_per_second": 0.8487923976072361,
+      "goodput_requests_per_second__std": 0.04793298660120066,
+      "ttft_avg_ms": 37126.81640876932,
+      "ttft_avg_ms__std": 243.42185316945026,
+      "ttft_p99_ms": 153126.83007110844,
+      "ttft_p99_ms__std": 5998.749097235571
+    }
+  }
+}

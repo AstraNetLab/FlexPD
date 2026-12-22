@@ -4,6 +4,7 @@ import time
 import sys
 import json
 import logging
+import socket
 from contextlib import asynccontextmanager
 from typing import Optional, Dict, Any
 
@@ -12,10 +13,13 @@ from fastapi.responses import StreamingResponse
 
 from common.utils.forward import forward_request
 from common.schemas.identifier import InferenceIdentifier
-from common.utils.token_utils import estimate_input_len
+from common.scheduling import algo_helpers as H
+from common.scheduling.adaptive import build_adaptive_controller
 from common.utils.nic_sensor import NicSensor
+from common.utils.pcie_sensor import PcieSensor
 from gateway.prefill.StoreService import Store
 from gateway.prefill.SchedulerService import Scheduler
+from gateway.prefill.dispatch import PrefillDispatcher
 from gateway.prefill.CommService import (
     register_with_controller, deregister_with_controller,
     report_status, query_task_destination,
@@ -41,9 +45,23 @@ async def lifespan(app: FastAPI):
     store = Store(max_tasks=config.task.get("store_max", 1000000))
     app.state.store = store
 
-    # 2. 调度器
-    scheduler = Scheduler(store, config.scheduler.default_algorithm)
+    # 2. 调度器（注入 profile / slo 配置，供 slo_aware 等算法消费；未配置则传空 dict）
+    algo_cfg = {}
+    if hasattr(config, "profile"):
+        algo_cfg["profile"] = config.profile
+    if hasattr(config, "slo"):
+        algo_cfg["slo"] = config.slo
+    scheduler = Scheduler(store, config.scheduler.default_algorithm, algo_cfg)
     app.state.scheduler = scheduler
+    dispatcher = PrefillDispatcher(store, scheduler, config.heartbeat.heartbeat_timeout)
+    app.state.dispatcher = dispatcher
+    await dispatcher.start()
+
+    # 2.1 自动策略切换控制器（配置默认关闭）
+    # 只负责"何时切换"的判定；真正切换仍走 dispatcher.switch，
+    # 以复用其锁、generation 复核和未派发计划清理逻辑。
+    adaptive = build_adaptive_controller(dispatcher, config)
+    app.state.adaptive = adaptive
 
     # 3. 实例ID计数器
     app.state.instance_counter = 0
@@ -56,6 +74,43 @@ async def lifespan(app: FastAPI):
     # - 分布式跨机部署时必须配置 advertise_host 为本机真实 IP（如 172.18.0.166）
     register_ip = getattr(getattr(config, "pool", None), "advertise_host", None) or config.prefill.host
 
+    # 4.1 网关侧 NIC 指标感知（需在注册前启动，以便上报网卡最大带宽）
+    net_cfg = getattr(config, "network", None)
+    nic_sample_interval = net_cfg.get("sample_interval", 0.05) if net_cfg else 0.05
+    nic_sensor = NicSensor(
+        bind_ip=register_ip,
+        interface=net_cfg.get("interface") if net_cfg else None,
+        sample_interval=nic_sample_interval,
+        max_bandwidth_hint=(net_cfg.get("max_bandwidth_mbps") if net_cfg else None),
+    )
+    nic_sensor.start()
+    app.state.nic_sensor = nic_sensor
+
+    # 4.2 静态能力参数（固定值/启动实测一次，只在注册时上报给控制器）
+    #   · max_nic_bandwidth      网卡标称速率（Mbps），用于 P-D 池对最大带宽
+    #   · max_prompt_throughput  prefill 池处理能力基准（tokens/s），保留配置手填
+    #   · pcie_*                 PCIe 链路能力（由 utils/measure_capability.py 实测后填入）
+    max_nic_bandwidth = nic_sensor.max_bandwidth
+    if net_cfg and net_cfg.get("max_bandwidth_mbps"):
+        max_nic_bandwidth = float(net_cfg.get("max_bandwidth_mbps"))
+    cap_cfg = getattr(config, "capability", None)
+    max_prompt_throughput = float(
+        cap_cfg.get("max_prompt_throughput", config.vllm.get("quiescent_throughput", 10000))
+        if cap_cfg else config.vllm.get("quiescent_throughput", 10000)
+    )
+    pcie_tx_mbps = float(cap_cfg.get("pcie_tx_mbps", 0.0)) if cap_cfg else 0.0
+    pcie_rx_mbps = float(cap_cfg.get("pcie_rx_mbps", 0.0)) if cap_cfg else 0.0
+
+    # 4.1b 网关侧 PCIe 指标感知（同机 P-D 的 KV 传输带宽，NVML 实时采集）
+    pcie_gpu_index = int(getattr(config.pool, "gpu_index", 0) or 0)
+    pcie_sensor = PcieSensor(
+        gpu_index=pcie_gpu_index,
+        sample_interval=nic_sample_interval,
+        max_bandwidth_hint=max(pcie_tx_mbps, pcie_rx_mbps) if (pcie_tx_mbps or pcie_rx_mbps) else None,
+    )
+    pcie_sensor.start()
+    app.state.pcie_sensor = pcie_sensor
+
     pool_info = {
         "ip": register_ip,
         "port": config.prefill.port,
@@ -65,6 +120,13 @@ async def lifespan(app: FastAPI):
         "model_name": config.pool.model_name,
         "region": config.pool.region,
         "pool_type": pool_type,
+        # 机器标识：优先用配置 hostname，否则用本机 hostname，用于同机 P-D 判定
+        "machine_id": getattr(config.pool, "hostname", None) or socket.gethostname(),
+        # ---- 静态能力（不变，仅注册时上报一次） ----
+        "max_nic_bandwidth": max_nic_bandwidth,
+        "max_prompt_throughput": max_prompt_throughput,
+        "pcie_tx_mbps": pcie_tx_mbps,
+        "pcie_rx_mbps": pcie_rx_mbps,
     }
     registered = False
     while not registered:
@@ -93,6 +155,7 @@ async def lifespan(app: FastAPI):
             for iid in to_remove:
                 logger.info(f"Instance {iid} timed out, removing")
                 await store.remove_instance(iid)
+                dispatcher.notify_instances_changed()
 
     app.state.health_task = asyncio.create_task(instance_health_check())
 
@@ -139,20 +202,8 @@ async def lifespan(app: FastAPI):
 
     app.state.latency_task = asyncio.create_task(update_latency_table())
 
-    # 7. 网关侧 NIC 指标感知（与 RTT 感知同级，替代原实例上报聚合）
-    net_cfg = getattr(config, "network", None)
-    nic_sample_interval = net_cfg.get("sample_interval", 0.05) if net_cfg else 0.05
-    # 用 advertise_host 选择网卡（对外可达 IP 对应本机真实网卡）
-    nic_sensor = NicSensor(
-        bind_ip=register_ip,
-        sample_interval=nic_sample_interval,
-    )
-    nic_sensor.start()
-    app.state.nic_sensor = nic_sensor
-
-    # prefill compute_load 归一化参考值：输入吞吐量参考值 × 实例数
-    vllm_cfg = getattr(config, "vllm", None)
-    quiescent_throughput = vllm_cfg.get("quiescent_throughput", 10000) if vllm_cfg else 10000
+    # 7. prefill compute_load 归一化参考值：池处理能力基准（tokens/s）× 实例数
+    quiescent_throughput = max_prompt_throughput
 
     # 8. 状态上报任务（定时向控制器上报状态）
     report_interval = config.heartbeat.report_interval
@@ -172,10 +223,20 @@ async def lifespan(app: FastAPI):
                 # prefill: 求和所有实例输入吞吐量后除以参考值(参考值 × 实例数)
                 total_prompt_tps = sum(i.prompt_tps for i in instances)
                 ref = quiescent_throughput * len(instances)
-                compute_load = min(total_prompt_tps / ref, 1.0) if ref > 0 else 0.0
+                # 不截断到 1.0：保留过载信息（可 >1），各调度器按需截断
+                # 宽松上限 10.0 防止异常值（如 ref 算错）导致上报爆炸
+                raw = total_prompt_tps / ref if ref > 0 else 0.0
+                compute_load = min(max(raw, 0.0), 10.0)
 
             # NIC 指标由网关侧直接感知
             nic_load, nic_bandwidth = nic_sensor.get()
+
+            # PCIe 指标（同机 KV 传输带宽）
+            pcie_available_mbps, pcie_rtt_ms, _ = pcie_sensor.get()
+
+            # GPU 实时指标：对存活实例取平均（实例 → 网关聚合 → 控制器）
+            gpu_util = sum(i.gpu_util for i in instances) / len(instances) if instances else 0.0
+            gpu_mem_usage = sum(i.gpu_mem_usage for i in instances) / len(instances) if instances else 0.0
 
             # 构造延迟表: {decode_pool_id: latency}
             latency_map = {}
@@ -191,6 +252,10 @@ async def lifespan(app: FastAPI):
                 "compute_load": compute_load,
                 "nic_load": nic_load,
                 "nic_bandwidth": nic_bandwidth,
+                "gpu_util": gpu_util,
+                "gpu_mem_usage": gpu_mem_usage,
+                "pcie_available_mbps": pcie_available_mbps,
+                "pcie_rtt_ms": pcie_rtt_ms,
                 "latency_map": latency_map,
             }
             ok = await report_status(controller_url, status_payload)
@@ -214,14 +279,16 @@ async def lifespan(app: FastAPI):
 
     yield
 
-    # 终止时注销
+    # 终止时先唤醒所有排队请求，再注销
     logger.info("Shutting down, deregistering...")
+    await dispatcher.stop()
     await deregister_with_controller(controller_url, app.state.pool_id, register_ip, config.prefill.port,
                                      pool_type)
     app.state.health_task.cancel()
     app.state.latency_task.cancel()
     app.state.report_task.cancel()
     nic_sensor.stop()
+    pcie_sensor.stop()
     logger.info("Prefill gateway stopped")
 
 
@@ -229,7 +296,86 @@ app = FastAPI(title="FlexPD Prefill Gateway", lifespan=lifespan)
 register_dashboard(app)
 
 
+# ---------- 调度器热切换路由 ----------
+@app.get("/scheduler/status")
+async def scheduler_status(request: Request):
+    """查询当前调度器与可用调度器列表。"""
+    return request.app.state.scheduler.status()
+
+
+@app.post("/scheduler/switch")
+async def scheduler_switch(request: Request):
+    """热切换实例级调度器，失败时保留原调度器不中断服务。
+
+    请求体: {"algorithm": "jsq"}  或  {"name": "slo_aware_prefill"}
+    """
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    name = data.get("algorithm") or data.get("name")
+    if not name:
+        raise HTTPException(status_code=400, detail="Missing 'algorithm' field")
+    try:
+        result = await request.app.state.dispatcher.switch(name)
+        logger.info("Prefill 网关调度器切换: %s", result)
+        return result
+    except Exception as e:
+        logger.exception("Prefill 网关调度器切换失败")
+        raise HTTPException(status_code=400, detail=f"switch failed: {e}")
+
+
+@app.get("/scheduler/adaptive")
+async def scheduler_adaptive_status(request: Request):
+    """查询自适应切换控制器的窗口、阈值与切换历史。"""
+    controller = getattr(request.app.state, "adaptive", None)
+    if controller is None:
+        raise HTTPException(status_code=404, detail="adaptive controller not initialized")
+    return controller.status()
+
+
+@app.post("/scheduler/adaptive")
+async def scheduler_adaptive_toggle(request: Request):
+    """运行时启停自适应切换。
+
+    请求体: {"enabled": true}
+    """
+    controller = getattr(request.app.state, "adaptive", None)
+    if controller is None:
+        raise HTTPException(status_code=404, detail="adaptive controller not initialized")
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    if "enabled" not in data:
+        raise HTTPException(status_code=400, detail="Missing 'enabled' field")
+    controller.set_enabled(bool(data["enabled"]))
+    return controller.status()
+
+
 # ---------- 辅助函数 ----------
+async def _observe_decode_ttft(stream, task, adaptive):
+    """透传 Decode 流，并在首个非空 chunk 到达时上报一次真实 TTFT。
+
+    - 采样点选在首个 chunk，对应"用户看到第一个字"的时刻；
+    - 没有任何 chunk（断流/失败）时不采样，避免把失败请求误计为 SLO 违规；
+    - 采样与切换都不阻塞转发：切换通过 create_task 异步执行。
+    """
+    sampled = False
+    async for chunk in stream:
+        if not sampled and chunk:
+            sampled = True
+            if adaptive is not None:
+                try:
+                    ttft_ms = (time.time() - task.arrival_time) * 1000.0
+                    target = adaptive.feed(ttft_ms, task.slo_ttft_ms)
+                    if target:
+                        asyncio.create_task(adaptive.apply(target))
+                except Exception:  # noqa: BLE001 - 采样失败不能影响转发
+                    logger.exception("自适应 TTFT 采样失败")
+        yield chunk
+
+
 async def generate_instance_id(app) -> int:
     async with app.state.instance_counter_lock:
         counter = app.state.instance_counter
@@ -270,6 +416,7 @@ async def register_instance(request: Request):
         )
         store: Store = request.app.state.store
         await store.add_instance(instance)
+        request.app.state.dispatcher.notify_instances_changed()
         logger.info(f"Registered instance {instance_id} at {instance.ip}:{instance.port}")
         return {"instance_id": instance_id}
     except Exception as e:
@@ -293,6 +440,7 @@ async def deregister_instance(request: Request):
         if inst.ip != ip or inst.port != port:
             raise HTTPException(status_code=403, detail="Instance info mismatch")
         await store.remove_instance(instance_id)
+        request.app.state.dispatcher.notify_instances_changed()
         logger.info(f"Deregistered instance {instance_id}")
         return {"status": "ok"}
     except Exception as e:
@@ -312,6 +460,8 @@ async def report_instance_status(request: Request):
         kv_cache_usage = data.get("kv_cache_usage")
         running_reqs = data.get("running_reqs")
         waiting_reqs = data.get("waiting_reqs")
+        gpu_util = data.get("gpu_util", 0.0)
+        gpu_mem_usage = data.get("gpu_mem_usage", 0.0)
         if None in (instance_id, ip, port, prompt_tps, gen_tps, kv_cache_usage, running_reqs, waiting_reqs):
             raise HTTPException(status_code=400, detail="Missing required fields")
         store: Store = request.app.state.store
@@ -325,6 +475,8 @@ async def report_instance_status(request: Request):
         inst.kv_cache_usage = kv_cache_usage
         inst.running_reqs = running_reqs
         inst.waiting_reqs = waiting_reqs
+        inst.gpu_util = gpu_util
+        inst.gpu_mem_usage = gpu_mem_usage
         inst.last_heartbeat = time.time()
         await store.update_instance(inst)
         return {"status": "ok"}
@@ -347,6 +499,8 @@ async def get_instances_status(request: Request):
             "kv_cache_usage": i.kv_cache_usage,
             "running_reqs": i.running_reqs,
             "waiting_reqs": i.waiting_reqs,
+            "gpu_util": i.gpu_util,
+            "gpu_mem_usage": i.gpu_mem_usage,
             "last_heartbeat": i.last_heartbeat,
         } for i in instances]
         return {"instances": result}
@@ -371,6 +525,8 @@ async def handle_request(raw_request: Request, endpoint_type: str):
     prefill_forwarded = False
     task = None
     target_decode = None
+    lease = None
+    request_arrival = time.time()
 
     try:
         # 1. 读取请求体和头
@@ -444,24 +600,27 @@ async def handle_request(raw_request: Request, endpoint_type: str):
             decode_pool_ip=target_decode[0],
             decode_pool_port=target_decode[1],
             original_headers=headers,
-            original_payload=payload
+            original_payload=payload,
+            arrival_time=request_arrival,
+        )
+        task.prompt_tokens = max(1, H.extract_prompt_tokens(task, default=1))
+        task.max_tokens = H.extract_max_tokens(task, H.default_output_tokens(config))
+        task.slo_ttft_ms = float(
+            ident.decode_ttft_ms(H.default_ttft_ms(config))
+            if ident is not None else H.default_ttft_ms(config)
         )
 
-        # 5. 调度 prefill 实例
-        scheduler: Scheduler = raw_request.app.state.scheduler
-        instances = await (raw_request.app.state.store).get_alive_instances(config.heartbeat.heartbeat_timeout)
+        # 5. 统一 pending/dispatch；SLO 的等待时间也计入 TTFT 调度耗时。
+        store: Store = raw_request.app.state.store
+        instances = await store.get_alive_instances(config.heartbeat.heartbeat_timeout)
         if not instances:
             raise HTTPException(status_code=503, detail="No alive prefill instance")
-        chosen_instance = await scheduler.schedule(task, instances)
-        if not chosen_instance:
-            raise HTTPException(status_code=503, detail="No suitable prefill instance")
-        task.prefill_instance_ip = chosen_instance.ip
-        task.prefill_instance_port = chosen_instance.port
-        store: Store = raw_request.app.state.store
         await store.add_task(task)
+        lease = await raw_request.app.state.dispatcher.submit(task)
+        chosen_instance = lease.instance
         t_schedule = time.perf_counter()
 
-        # 6. 转发到 prefill
+        # 6. 转发到 prefill；lease 的真实 inflight 已在派发时登记
         prefill_url = f"http://{chosen_instance.ip}:{chosen_instance.port}/v1/{endpoint_type}"
         prefill_payload = modify_payload_for_prefill(payload)
         prefill_headers = headers.copy()
@@ -476,36 +635,44 @@ async def handle_request(raw_request: Request, endpoint_type: str):
         prefill_headers["x-identifier"] = identifier_hex or ""
         prefill_headers["x-user-ip"] = user_ip
 
-        t_prefill_send = time.perf_counter()
-        prefill_response = None
-        kv_params = None
-        async for chunk in forward_request(
-                url=prefill_url,
-                data=prefill_payload,
-                use_chunked=False,
-                extra_headers=prefill_headers
-        ):
-            prefill_response = chunk
-            break
-        prefill_forwarded = True
-        t_prefill_response = time.perf_counter()
+        prefill_succeeded = False
+        try:
+            t_prefill_send = time.perf_counter()
+            prefill_response = None
+            kv_params = None
+            async for chunk in forward_request(
+                    url=prefill_url,
+                    data=prefill_payload,
+                    use_chunked=False,
+                    extra_headers=prefill_headers
+            ):
+                prefill_response = chunk
+                break
+            prefill_forwarded = True
+            t_prefill_response = time.perf_counter()
 
-        if prefill_response:
-            try:
-                response_data = json.loads(prefill_response.decode('utf-8'))
-                kv_params = response_data.get('kv_transfer_params')
-            except json.JSONDecodeError as e:
-                logger.error(f"解析 prefill 响应 JSON 失败: {e}")
-            if kv_params:
-                logger.debug("Got kv_transfer_params from prefill response")
+            if prefill_response:
+                try:
+                    response_data = json.loads(prefill_response.decode('utf-8'))
+                    kv_params = response_data.get('kv_transfer_params')
+                except json.JSONDecodeError as e:
+                    logger.error(f"解析 prefill 响应 JSON 失败: {e}")
+                if kv_params:
+                    logger.debug("Got kv_transfer_params from prefill response")
+                else:
+                    logger.warning("prefill 响应中未包含 kv_transfer_params，decode 阶段将无法接收 KV cache")
+                    logger.warning(f"prefill 响应内容: {prefill_response[:500]}")
             else:
-                logger.warning("prefill 响应中未包含 kv_transfer_params，decode 阶段将无法接收 KV cache")
-                logger.warning(f"prefill 响应内容: {prefill_response[:500]}")
-        else:
-            logger.warning("prefill 实例未返回响应")
+                logger.warning("prefill 实例未返回响应")
 
-        task.status = "prefill_done"
-        t_parse_response = time.perf_counter()
+            task.status = "prefill_done"
+            prefill_succeeded = True
+            t_parse_response = time.perf_counter()
+        finally:
+            # 真实 Prefill 响应完成才移除 inflight，预测 finish 仅用于规划。
+            await raw_request.app.state.dispatcher.complete(
+                lease, failed=not prefill_succeeded,
+            )
 
         # 7. 转发到 decode
         decode_url = f"http://{target_decode[0]}:{target_decode[1]}/v1/{endpoint_type}"
@@ -539,17 +706,29 @@ async def handle_request(raw_request: Request, endpoint_type: str):
             f"decode_url={target_decode[0]}:{target_decode[1]}"
         )
 
+        # 真实 TTFT 采样包在 Decode 流外层，转发语义保持不变
+        decode_stream = forward_request(
+            url=decode_url,
+            data=decode_payload,
+            use_chunked=payload.get("stream", True),
+            extra_headers=decode_headers
+        )
         return StreamingResponse(
-            forward_request(
-                url=decode_url,
-                data=decode_payload,
-                use_chunked=payload.get("stream", True),
-                extra_headers=decode_headers
+            _observe_decode_ttft(
+                decode_stream,
+                task,
+                getattr(raw_request.app.state, "adaptive", None),
             ),
             media_type="application/json"
         )
 
+    except asyncio.CancelledError:
+        if lease is not None:
+            await raw_request.app.state.dispatcher.complete(lease, failed=True)
+        raise
     except HTTPException as e:
+        if lease is not None:
+            await raw_request.app.state.dispatcher.complete(lease, failed=True)
         # 如果 prefill 转发失败，记录状态
         if task is not None and not prefill_forwarded:
             task.status = "prefill_failed"
@@ -562,6 +741,8 @@ async def handle_request(raw_request: Request, endpoint_type: str):
             logger.info(f"Task {task_id} (user={user_ip}) failed at stage, total elapsed: {total_ms:.2f}ms")
         raise
     except Exception as e:
+        if lease is not None:
+            await raw_request.app.state.dispatcher.complete(lease, failed=True)
         logger.exception("Handle request error")
         if task is not None and not prefill_forwarded:
             task.status = "prefill_failed"

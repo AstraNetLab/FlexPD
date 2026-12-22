@@ -1,0 +1,24 @@
+# Pairwise 实机测试 - 170 D2 实例 1（GPU 3，TP=1，kv_consumer）
+instance:
+  host: "0.0.0.0"
+  port: 7023
+  vllm_ip: "172.18.0.170"
+  vllm_port: 9023
+  gpu_index: 3                # NVML 物理卡号
+  mock_enabled: false
+
+target_pool:
+  host: "127.0.0.1"
+  port: 8022                     # 对应 gatewayD2.yaml
+  pool_type: "decode"
+
+heartbeat:
+  collect_interval: 0.1
+  report_interval: 0.1
+  deregister_retry: 3
+  register_retry_interval: 5
+
+vllm:
+  sample_interval: 0.1
+  window_size: 2.0
+  timeout: 2

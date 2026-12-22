@@ -1,0 +1,17 @@
+{
+  "5.0": {
+    "qps": 5.0,
+    "requests": 100,
+    "duration_s": 49.03691146268635,
+    "goodput_tokens_per_second": 2172.5063186547577,
+    "slo_rate_no_e2e": 0.71,
+    "goodput_requests_per_second": 1.4478889041375704,
+    "ttft_avg_ms": 223.32403355274738,
+    "ttft_p99_ms": 1141.4125926341712,
+    "tpot_p99_ms": 22.203356468685175,
+    "cross_pair_ratio": 0.75,
+    "goodput_client": 574.7099309352818,
+    "slo_client": 0.24,
+    "ttft_client_p99_ms": 22298.48455456343
+  }
+}

@@ -1,0 +1,24 @@
+# Pairwise 实机测试 - 166 P3 实例 2（GPU 1，TP=1，kv_producer）
+instance:
+  host: "0.0.0.0"
+  port: 7002
+  vllm_ip: "172.18.0.166"
+  vllm_port: 9002
+  gpu_index: 1                # NVML 物理卡号
+  mock_enabled: false
+
+target_pool:
+  host: "127.0.0.1"
+  port: 8001
+  pool_type: "prefill"
+
+heartbeat:
+  collect_interval: 0.1
+  report_interval: 0.1
+  deregister_retry: 3
+  register_retry_interval: 5
+
+vllm:
+  sample_interval: 0.1
+  window_size: 2.0
+  timeout: 2

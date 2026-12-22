@@ -27,15 +27,37 @@ latency:
 # 网关侧 NIC 指标感知（替代原实例上报聚合）
 network:
   sample_interval: 0.05         # 网卡采样窗口（秒）
+  interface: null               # 指定网卡名（null=按 advertise_host 自动选择）
+  max_bandwidth_mbps: 0         # 网卡标称最大带宽(Mbps)，0=自动读取；容器内读不到时手填
 
-# prefill compute_load 归一化参考值：输入吞吐量参考值 × 实例数
+# 静态能力参数（固定值，注册时一次性上报给控制器）
+# 实测方法：python utils/measure_capability.py
+capability:
+  max_prompt_throughput: 10000  # prefill 池处理能力基准（tokens/s）
+  pcie_tx_mbps: 0               # PCIe 上行带宽（Mbps）
+  pcie_rx_mbps: 0               # PCIe 下行带宽（Mbps）
+
+# prefill compute_load 归一化参考值：池处理能力基准 × 实例数
 vllm:
   quiescent_throughput: 10000   # 输入吞吐量参考值（tokens/s）
 
 scheduler:
-  default_algorithm: "random_round_robin"
+  default_algorithm: "round_robin"
 
 task:
   store_max: 1000000
 logging:
   level: "INFO"
+
+# 机器级拟合预测器（数据位于 profile/controller/profile_<机器号>/...）
+# 池级 pso_direct 与网关 SLO-aware 调度优先用拟合 TTFT/TPOT 预测耗时；
+# enabled=false 或某机器无数据时自动回退到原有静态估算，不影响正确性。
+profile:
+  enabled: true
+  root: "profile/controller"      # 相对项目根，也可写绝对路径
+  machine_map: {}                 # 可选: {"172.18.0.169": "169"}，不配则用 IP 末段推断机器号
+
+# SLO-aware 二级调度缺省 SLO 阈值：请求 identifier 未携带 SLO 等级时使用
+slo:
+  default_ttft_ms: 6000
+  default_tpot_ms: 20

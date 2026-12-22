@@ -1,0 +1,245 @@
+# 3P3D 分布式配置 - 控制器（运行在 170 机器，端口 50052）
+controller:
+  host: "0.0.0.0"
+  port: 50052
+
+scheduler:
+  # default_algorithm: "round_robin"
+  # default_algorithm: "least_load"
+  # default_algorithm: "pso_direct"
+  # ==================== 调度算法选择 ====================
+  default_algorithm: "ppo"
+  # 可选值: "round_robin" | "drl" | "cb" | "ppo"
+  # ppo: 本文提出的动态权重路由算法
+  # 其他为对比基线
+
+  # ==================== PPO 算法配置 ====================
+  ppo:
+    # ---------- 网络结构 ----------
+    global_dim: 12
+    # 全局状态向量维度。
+    # 含义：描述当前时刻系统整体情况，作为上下文输入打分网络。
+    # 构成：
+    #   [0-2]   请求特征: input_rank, output_rank, region_rank
+    #   [3-5]   prefill 池群统计: p_load_mean, p_load_max, p_nic_mean
+    #   [6-8]   decode  池群统计: d_load_mean, d_load_max, d_nic_mean
+    #   [9-11]  时间瓶颈占比均值: alpha_p_mean, alpha_d_mean, alpha_n_mean
+    # 注意：修改时必须同步修改 features.py 中的 extract_features()。
+
+    term_dim: 7
+    # 每个候选 (prefill, decode) 对的原子特征维度。
+    # 含义：描述某个候选路由的多维质量，作为打分依据。
+    # 构成：
+    #   [0] alpha_p * p_match    prefill 能力匹配度（带时间占比）
+    #   [1] alpha_d * d_match    decode 能力匹配度（带时间占比）
+    #   [2] alpha_n * n_match    网络能力匹配度（带时间占比）
+    #   [3] p_balance            prefill 池群负载均衡度
+    #   [4] d_balance            decode  池群负载均衡度
+    #   [5] n_lat                网络延迟质量
+    #   [6] n_bw                 网络带宽质量
+    # 注意：修改时必须同步修改 features.py 中的 7 个原子特征构造逻辑。
+
+    ctx_dim: 32
+    # 全局上下文嵌入维度。
+    # 含义：全局状态经过编码器后压缩成 ctx_dim 维的上下文向量，
+    #       再与候选的原子特征融合打分。
+    # 推荐范围: 16 ~ 64。
+    # 太小: 上下文信息表达不足; 太大: 容易过拟合，训练慢。
+
+    hidden_dim: 64
+    # 隐藏层维度，用于所有 MLP 的中间层。
+    # 推荐范围: 32 ~ 128。
+    # 太小: 表达力不足; 太大: 训练慢，容易过拟合。
+
+    device: "cpu"
+    # 训练设备。可选: "cpu" | "cuda" | "cuda:0"
+    # 模型参数量约 1 万，CPU 训练完全够用。
+    # 如果有 GPU 且希望加速，可以改成 "cuda"。
+
+    # ---------- PPO 训练超参数 ----------
+    learning_rate: 1.0e-4
+    # Actor + Critic 的学习率。
+    # 推荐范围: 5e-5 ~ 3e-4。
+    # 太大: 策略更新剧烈，训练震荡;
+    # 太小: 收敛慢，长时间看不到提升。
+    # 如果曲线震荡明显，降到 5e-5。
+
+    clip_eps: 0.1
+    # PPO 的 clip 范围。
+    # 含义：限制新旧策略的概率比 r 在 [1-eps, 1+eps] 内。
+    # 推荐范围: 0.1 ~ 0.2。
+    # 越小: 更新越保守，训练越稳但收敛慢;
+    # 越大: 更新越激进，可能崩坏。
+    # 如果训练不稳，降到 0.05。
+
+    gamma: 0.99
+    # 折扣因子。
+    # 含义：未来奖励的衰减速度。0.99 表示约 100 步后的奖励仍有 ~37% 影响。
+    # 推荐范围: 0.95 ~ 0.999。
+    # 你的 episode 约 200 步，0.99 合适。
+    # 如果 episode 更长（如 1000 步），用 0.995。
+
+    gae_lambda: 0.95
+    # GAE (Generalized Advantage Estimation) 参数。
+    # 含义：在偏差和方差之间折中。
+    #   λ=0: 只用一步 TD，偏差大，方差小;
+    #   λ=1: 用完整回报，偏差小，方差大。
+    # 推荐值: 0.95（几乎标准）。
+    # 如果优势估计噪声大，降到 0.9; 如果学习太慢，提到 0.98。
+
+    entropy_coef: 0.005
+    # 熵奖励系数。
+    # 含义：鼓励策略保持探索性，避免过早收敛到次优策略。
+    # 推荐范围: 0.001 ~ 0.02。
+    # 太小: 探索不足，策略过早固定;
+    # 太大: 策略太随机，学不到东西。
+    # 如果 entropy 掉到 0 附近，加到 0.01。
+
+    value_coef: 0.5
+    # Critic 损失在总损失中的权重。
+    # 推荐范围: 0.25 ~ 1.0。
+    # 太小: Critic 学不准，优势估计噪声大;
+    # 太大: 可能盖过 policy loss，导致 Actor 学不动。
+
+    max_grad_norm: 0.5
+    # 梯度裁剪的最大范数。
+    # 含义：防止梯度爆炸，让训练更稳。
+    # 推荐范围: 0.5 ~ 1.0。
+    # 如果经常出现 loss 突然变大，降到 0.3。
+
+    num_epochs: 4
+    # 每次 PPO 更新时，对同一批数据训练几轮。
+    # 推荐范围: 3 ~ 10。
+    # 太少: 数据利用不充分;
+    # 太多: 可能过拟合到这批数据。
+    # PPO 论文常用 3 ~ 4。
+
+    batch_size: 32
+    # 小批量大小。
+    # 推荐范围: 16 ~ 128。
+    # 太小: 梯度噪声大，训练不稳;
+    # 太大: 内存压力大，且梯度更新次数少。
+    # 32 是较稳的选择。
+
+    # ---------- Episode / Buffer ----------
+    episode_length: 200
+    # 一个 episode 包含多少步（多少个请求）。
+    # 含义：每累计这么多"已填奖励"的 transition，触发一次 PPO 更新。
+    # 推荐范围: 100 ~ 1000。
+    # 太小: 更新太频繁，单次信号噪声大;
+    # 太大: 更新太慢，训练周期长。
+    # 200 适合 500 个请求的数据集，约 2~3 次更新/轮。
+
+    max_buffer_size: 2000
+    # 缓冲区最大容量。
+    # 含义：存未填奖励 + 已填奖励的 Transition 总数上限。
+    # 建议 >= 2 * episode_length，避免数据溢出丢失。
+    # 如果客户端回传延迟高，可以调大到 5000。
+
+    # ---------- 奖励参数 ----------
+    ttft_slo: 6.0
+    # TTFT SLO 阈值（秒）。
+    # 含义：TTFT <= 6.0s 视为达标。
+    # 应与客户端 benchmark 的 TTFT_SLO 一致。
+
+    tpot_slo_ms: 20.0
+    # TPOT SLO 阈值（毫秒）。
+    # 含义：TPOT <= 20.0ms 视为达标。
+    # 应与客户端 benchmark 的 TPOT_SLO_MS 一致。
+
+    token_upper_bound: 2000.0
+    # token 数归一化上限。
+    # 含义：token 数超过此值时按此值计算，避免超大请求主导奖励。
+    # 建议设置为你数据集里 token 数的 90 分位数。
+
+    w_ttft: 0.4
+    # TTFT 达标奖励权重。
+    # 单步奖励 = w_ttft * r_ttft + w_tpot * r_tpot + w_token * r_token
+    # 推荐范围: 0.3 ~ 0.5。
+    # TTFT 是用户第一印象，通常权重较高。
+
+    w_tpot: 0.3
+    # TPOT 达标奖励权重。
+    # 推荐范围: 0.2 ~ 0.4。
+    # 三个权重之和应 = 1.0。
+
+    w_token: 0.3
+    # token 贡献奖励权重（只在 TTFT SLO 满足时计算）。
+    # 推荐范围: 0.2 ~ 0.4。
+    # 反映吞吐量目标。
+
+    episode_slo_coef: 15.0
+    # Episode 级 SLO 奖励系数。
+    # Episode bonus = coef * SLO² + goodput_coef * (goodput_ratio - 0.5)²
+    # 推荐范围: 10 ~ 20。
+    # 越大: 越关注整体 SLO; 但太大可能盖过单步奖励。
+
+    episode_goodput_coef: 5.0
+    # Episode 级 goodput 奖励系数。
+    # 推荐范围: 3 ~ 10。
+    # 相对 SLO 系数应偏小，因为 goodput 计算波动大。
+
+    baseline_goodput: 1500.0
+    # 基线 goodput（tokens/s），用于计算相对提升。
+    # 建议：用启发式算法（如 round_robin）预跑一遍数据集，
+    #       取平均 goodput 作为此值。
+    # 如果没有，先估计一个，跑几轮后再校准。
+
+    # ---------- 探索 ----------
+    initial_epsilon: 0.1
+    # 初始 epsilon 探索率。
+    # 含义：以该概率随机选动作，否则按策略采样。
+    # 推荐范围: 0.05 ~ 0.2。
+    # 太小: 探索不足; 太大: 前期太随机。
+
+    min_epsilon: 0.01
+    # epsilon 下限。
+    # 含义：epsilon 衰减到此值后不再下降，保留一定探索。
+    # 推荐值: 0.01 ~ 0.05。
+
+    epsilon_decay: 0.995
+    # 每次 PPO 更新后 epsilon 的衰减率。
+    # 推荐范围: 0.99 ~ 0.999。
+    # 0.995: 约 460 次更新后从 0.1 衰减到 0.01。
+
+    # ---------- 模型同步 ----------
+    sync_interval: 1
+    # 每多少个 episode 同步一次推理模型（actor_deploy ← actor）。
+    # = 1: 每个 episode 都同步，训练曲线平滑上升;
+    # > 1: 每隔 N 个 episode 同步一次，推理性能曲线呈阶梯状。
+    # 推荐: 首次训练用 1，验证效果后用 10 展示阶梯曲线。
+
+    # ---------- 模式 ----------
+    training_mode: true
+    # 训练模式开关。
+    # true:  边推理边训练，每 episode 更新一次模型，保存 checkpoint;
+    # false: 纯推理模式（生产环境），不记录经验，不训练。
+    # 部署时改成 false。
+
+    # ---------- 保存 ----------
+    checkpoint_path: "checkpoints/ppo/model.pt"
+    # 模型保存路径。
+    # 保存内容：actor / critic 权重 + update_count。
+    # 启动时会自动加载此文件（如果存在）。
+
+    save_every_updates: 10
+    # 每多少次 PPO 更新保存一次 checkpoint。
+    # 推荐范围: 5 ~ 50。
+    # 太小: IO 频繁; 太大: 崩了丢失训练进度。
+
+    log_dir: "logs/ppo"
+    # 日志和训练曲线目录。
+    # 包含: training_metrics.csv（训练指标）、plots/（曲线图）。
+
+
+task:
+  id_max: 1000000
+  store_max: 1000000
+
+pool:
+  heartbeat_timeout: 120
+  check_interval: 120
+  id_start_prefill: 1
+  id_start_decode: 201
+logging:
+  level: "INFO"

@@ -85,7 +85,9 @@ async def lifespan(app: FastAPI):
                 gen_tps=metrics['gen_tps'],
                 kv_cache_usage=metrics['kv_cache_usage'],
                 running_reqs=metrics['running_reqs'],
-                waiting_reqs=metrics['waiting_reqs']
+                waiting_reqs=metrics['waiting_reqs'],
+                gpu_util=metrics.get('gpu_util', 0.0),
+                gpu_mem_usage=metrics.get('gpu_mem_usage', 0.0),
             )
             logger.debug(f"Collected metrics: {metrics}")
 
@@ -113,7 +115,9 @@ async def lifespan(app: FastAPI):
                 gen_tps=current_status.gen_tps,
                 kv_cache_usage=current_status.kv_cache_usage,
                 running_reqs=current_status.running_reqs,
-                waiting_reqs=current_status.waiting_reqs
+                waiting_reqs=current_status.waiting_reqs,
+                gpu_util=current_status.gpu_util,
+                gpu_mem_usage=current_status.gpu_mem_usage,
             )
             if ok:
                 fail_count = 0

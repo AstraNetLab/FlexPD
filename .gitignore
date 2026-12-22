@@ -1,12 +1,37 @@
-# Python 缓存文件
+# ===== Python =====
 __pycache__/
 *.pyc
 *.pyo
 *.pyd
-
-# 其他常见忽略（可选）
 .env
 .venv/
 venv/
 *.log
 .DS_Store
+
+# ===== 数据集（公开 CSV，重复 7 份）=====
+**/dataset/
+**/datasets/
+*.csv
+
+# ===== 实验日志（可重跑）=====
+*.jsonl
+
+# ===== 模型权重：全局排除，v5 例外 =====
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.safetensors
+*.npz
+!simulator_v5/**/*.pt
+
+# ===== 备份与临时 =====
+simulator_bak/
+*.bak
+*_bak.py
+temp/
+
+# ===== IDE =====
+.trae/
+.vscode/

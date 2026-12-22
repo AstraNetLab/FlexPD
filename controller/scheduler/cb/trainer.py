@@ -1,315 +1,143 @@
-"""CB 训练器（监督学习，极简版）。支持阶梯状同步。"""
+"""CB 训练器。
 
-import os
-import sys
-import time
-import logging
-import threading
-import random
-from typing import List, Optional, Tuple
+================================================================================
+CB 与 PPO 的差异（供审阅）
+================================================================================
+【CB 的 advantage 计算】
+  advantage = reward - V(s)（单步）
+  这是标准的 REINFORCE with baseline。
 
+  为什么不使用 GAE：
+    CB 把每个调度决策视为独立的一步 bandit，不做跨请求的时序信用分配。
+    这样的假设在"选择影响弱、请求之间近似独立"的场景下更自然，
+    也是学术界标准的 Contextual Bandit 建模。
+
+【与 PPO 相同的地方】
+  仍然使用 PPO clip 机制来限制策略更新幅度。
+  虽然严格意义上 CB 只配 REINFORCE with baseline，
+  但 PPO clip 提供了一种更稳定的近似实现（TRPO 是它的严格版本），
+  在工业界被广泛接受。
+================================================================================
+"""
+from typing import List, Dict
+import numpy as np
 import torch
 import torch.nn as nn
-import torch.optim as optim
-import numpy as np
 
-from controller.scheduler.cb.config import CBConfig
-from controller.scheduler.cb.model import PDMatchingModel
-from controller.scheduler.cb.state_builder import build_model_input_from_state
-
-_MATPLOTLIB_AVAILABLE = False
-try:
-    import matplotlib
-    matplotlib.use('Agg')
-    import matplotlib.pyplot as plt
-    _MATPLOTLIB_AVAILABLE = True
-except ImportError:
-    pass
-
-
-def setup_logging(save_dir: str) -> logging.Logger:
-    os.makedirs(save_dir, exist_ok=True)
-    log_file = os.path.join(save_dir, "train.log")
-    logger = logging.getLogger('CB_Trainer')
-    logger.setLevel(logging.DEBUG)
-    if logger.handlers:
-        return logger
-    fh = logging.FileHandler(log_file, mode='a', encoding='utf-8')
-    fh.setLevel(logging.DEBUG)
-    fh.setFormatter(logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s'))
-    logger.addHandler(fh)
-    ch = logging.StreamHandler(sys.stdout)
-    ch.setLevel(logging.INFO)
-    ch.setFormatter(logging.Formatter('%(asctime)s - %(levelname)s - %(message)s'))
-    logger.addHandler(ch)
-    return logger
+from .buffer import Transition
+from .config import CBConfig
 
 
 class CBTrainer:
-    """CB 训练器（监督学习，无 MDP 依赖）。"""
-
-    def __init__(self, model: PDMatchingModel, config: CBConfig,
-                 logger: logging.Logger, device: torch.device, plot_dir: str):
-        self.model = model
-        self.inference_model = PDMatchingModel(
-            input_dim=config.p_feat_dim + config.d_feat_dim + config.net_feat_dim + config.req_feat_dim,
-            hidden_dims=list(config.hidden_dims),
-            dropout=config.dropout,
-        ).to(device)
-        self.inference_model.load_state_dict(model.state_dict())
-
+    def __init__(self, actor, critic, optimizer, config: CBConfig):
+        self.actor = actor
+        self.critic = critic
+        self.optimizer = optimizer
         self.config = config
-        self.logger = logger
-        self.device = device
-        self.plot_dir = plot_dir
-        os.makedirs(self.plot_dir, exist_ok=True)
+        self.device = next(actor.parameters()).device
 
-        self.optimizer = optim.AdamW(self.model.parameters(), lr=config.learning_rate)
-        self.criterion = nn.MSELoss()
+    def _compute_advantage(self, transitions: List[Transition]):
+        """单步 advantage 和 return。
 
-        # 会话缓冲区
-        self.session_buffer: List[Tuple[dict, int, float]] = []
-        self.last_train_time = 0.0
-        self.train_steps = 0
-        self.sync_count = 0
+        advantage = reward - V(s)
+        return    = reward
+        """
+        rewards = [t.reward for t in transitions]
+        values = [t.value for t in transitions]
+        advantages = [r - v for r, v in zip(rewards, values)]
+        returns = list(rewards)
+        return advantages, returns
 
-        # 历史数据
-        self.loss_history: List[float] = []
-        self.reward_history: List[float] = []
-        self.epsilon_history: List[float] = []
+    def _pad_batch(self, transitions: List[Transition], indices):
+        K_max = max(len(transitions[i].terms) for i in indices)
+        B = len(indices)
+        g = np.zeros((B, self.config.global_dim), dtype=np.float32)
+        p = np.zeros((B, K_max, self.config.term_dim), dtype=np.float32)
+        m = np.zeros((B, K_max), dtype=bool)
+        a = np.zeros(B, dtype=np.int64)
 
-        # 后台线程
-        self._running = False
-        self._thread: Optional[threading.Thread] = None
-        self._lock = threading.Lock()
-        self._new_reward_count = 0
+        for bi, idx in enumerate(indices):
+            t = transitions[idx]
+            K = len(t.terms)
+            g[bi] = t.global_state
+            p[bi, :K] = t.terms
+            m[bi, :K] = t.mask
+            a[bi] = t.action_idx
 
-        # CSV 日志
-        self._loss_csv = os.path.join(self.plot_dir, "loss_data.csv")
-        self._reward_csv = os.path.join(self.plot_dir, "reward_data.csv")
-        self._init_csv_files()
+        return (
+            torch.tensor(g, device=self.device),
+            torch.tensor(p, device=self.device),
+            torch.tensor(m, device=self.device),
+            torch.tensor(a, device=self.device),
+        )
 
-    def _init_csv_files(self):
-        headers = [
-            (self._loss_csv, "step,loss,grad_norm,buffer_size,epsilon,timestamp"),
-            (self._reward_csv, "step,reward,ttft_ms,tpot_ms,ttft_ratio,tpot_ratio,epsilon,timestamp"),
-        ]
-        for path, header in headers:
-            if not os.path.exists(path):
-                with open(path, 'w', encoding='utf-8') as f:
-                    f.write(header + "\n")
+    def update(self, transitions: List[Transition]) -> Dict[str, float]:
+        self.actor.train()
+        self.critic.train()
 
-    def start(self):
-        if self._running:
-            return
-        self._running = True
-        self._thread = threading.Thread(target=self._run, daemon=True, name="CB-Trainer")
-        self._thread.start()
-        self.logger.info("CB 训练器已启动（监督学习模式）")
+        N = len(transitions)
+        if N < 2:
+            return {"policy_loss": 0.0, "value_loss": 0.0, "entropy": 0.0}
 
-    def stop(self):
-        self._running = False
-        if self._thread:
-            self._thread.join(timeout=5)
-        self._plot_curves(final=True)
-        self._save_model()
-        self.logger.info("CB 训练器已停止")
+        advantages, returns = self._compute_advantage(transitions)
+        adv_t = torch.tensor(advantages, dtype=torch.float32, device=self.device)
+        ret_t = torch.tensor(returns, dtype=torch.float32, device=self.device)
+        old_lp_t = torch.tensor(
+            [t.log_prob for t in transitions], dtype=torch.float32, device=self.device
+        )
+        adv_t = (adv_t - adv_t.mean()) / (adv_t.std() + 1e-8)
 
-    def get_inference_model(self):
-        return self.inference_model
+        stats = {"policy_loss": 0.0, "value_loss": 0.0, "entropy": 0.0}
+        num_updates = 0
 
-    def get_epsilon(self, step: int) -> float:
-        start = self.config.epsilon_start
-        end = self.config.epsilon_end
-        decay = self.config.epsilon_decay
-        eps = start - (start - end) * min(1.0, step / decay)
-        return max(end, eps)
+        for _ in range(self.config.num_epochs):
+            perm = np.random.permutation(N)
+            for start in range(0, N, self.config.batch_size):
+                batch_idx = perm[start:start + self.config.batch_size]
+                if len(batch_idx) < 2:
+                    continue
 
-    def record_epsilon(self, epsilon: float):
-        self.epsilon_history.append(epsilon)
+                g_b, p_b, m_b, a_b = self._pad_batch(transitions, batch_idx)
+                old_lp_b = old_lp_t[batch_idx]
+                adv_b = adv_t[batch_idx]
+                ret_b = ret_t[batch_idx]
 
-    def enqueue(self, state: dict, action: int, reward: float,
-                ttft: float, tpot: float, ttft_ratio: float, tpot_ratio: float, epsilon: float):
-        with self._lock:
-            self.session_buffer.append((state, action, reward))
-            self._new_reward_count += 1
-        self.reward_history.append(reward)
-        self.epsilon_history.append(epsilon)
+                scores = self.actor(g_b, p_b)
+                scores = scores.masked_fill(~m_b, -1e9)
+                probs = torch.softmax(scores, dim=-1)
+                dist = torch.distributions.Categorical(probs)
+                new_lp = dist.log_prob(a_b)
+                entropy = dist.entropy().mean()
 
-        try:
-            with open(self._reward_csv, 'a', encoding='utf-8') as f:
-                f.write(f"{len(self.reward_history)},{reward:.6f},{ttft:.1f},{tpot:.1f},"
-                        f"{ttft_ratio:.4f},{tpot_ratio:.4f},{epsilon:.4f},{time.time():.3f}\n")
-        except Exception:
-            pass
+                ratio = torch.exp(new_lp - old_lp_b)
+                surr1 = ratio * adv_b
+                surr2 = torch.clamp(
+                    ratio, 1.0 - self.config.clip_eps, 1.0 + self.config.clip_eps
+                ) * adv_b
+                policy_loss = -torch.min(surr1, surr2).mean()
 
-    def _run(self):
-        self.logger.info("=" * 60)
-        self.logger.info("CB 训练主循环启动（监督学习）")
-        self.logger.info(f"触发阈值: {self.config.train_trigger_interval} 条 reward")
-        self.logger.info(f"每次会话训练步数: {self.config.train_steps_per_session}")
-        self.logger.info(f"推理模型同步频率: 每 {self.config.inference_sync_freq} 次会话同步一次")
-        self.logger.info(f"学习率: {self.config.learning_rate}")
-        self.logger.info("=" * 60)
+                value_pred = self.critic(g_b)
+                value_loss = ((value_pred - ret_b) ** 2).mean()
 
-        while self._running:
-            time.sleep(1.0)
-            if not self.config.train_mode:
-                continue
-            try:
-                self._maybe_train()
-            except Exception as e:
-                self.logger.error(f"训练异常: {e}")
-
-    def _maybe_train(self):
-        now = time.time()
-        with self._lock:
-            new_count = self._new_reward_count
-            buffer_len = len(self.session_buffer)
-
-        if buffer_len < 1:
-            return
-
-        data_ready = new_count >= self.config.train_trigger_interval
-        time_ready = (now - self.last_train_time >= self.config.train_interval and
-                      buffer_len >= 1)
-
-        if not (data_ready or time_ready):
-            return
-
-        reason = "data" if data_ready else "time"
-        self.logger.info(f"触发训练会话 (reason={reason}, new_rewards={new_count}, buffer={buffer_len})")
-
-        with self._lock:
-            self._new_reward_count = 0
-
-        session_losses = []
-        for _ in range(self.config.train_steps_per_session):
-            loss_val = self._train_step()
-            if loss_val is None:
-                break
-            session_losses.append(loss_val)
-            self.train_steps += 1
-            self.loss_history.append(loss_val)
-
-            if self.train_steps % 50 == 0:
-                self._save_model()
-                self._plot_curves(final=False)
-
-        if session_losses:
-            avg_loss = np.mean(session_losses)
-            self.sync_count += 1
-
-            # ============================================================
-            # 阶梯同步：按 inference_sync_freq 控制推理模型更新频率
-            # ============================================================
-            if self.sync_count % self.config.inference_sync_freq == 0:
-                self.inference_model.load_state_dict(self.model.state_dict())
-                self.logger.info(
-                    f"🔄 [阶梯同步 #{self.sync_count}] 推理模型已更新 | "
-                    f"{len(session_losses)} 步, avg_loss={avg_loss:.6f}, total_steps={self.train_steps}"
+                loss = (
+                    policy_loss
+                    + self.config.value_coef * value_loss
+                    - self.config.entropy_coef * entropy
                 )
-            else:
-                self.logger.debug(
-                    f"⏳ 推理模型暂不同步 (sync_count={self.sync_count}, "
-                    f"freq={self.config.inference_sync_freq})"
+
+                self.optimizer.zero_grad()
+                loss.backward()
+                nn.utils.clip_grad_norm_(
+                    list(self.actor.parameters()) + list(self.critic.parameters()),
+                    self.config.max_grad_norm,
                 )
-            # ============================================================
+                self.optimizer.step()
 
-        self.last_train_time = now
+                stats["policy_loss"] += policy_loss.item()
+                stats["value_loss"] += value_loss.item()
+                stats["entropy"] += entropy.item()
+                num_updates += 1
 
-    def _train_step(self):
-        with self._lock:
-            if len(self.session_buffer) < self.config.batch_size:
-                batch = self.session_buffer.copy()
-            else:
-                batch = random.sample(self.session_buffer, self.config.batch_size)
-
-        if not batch:
-            return None
-
-        states, actions, rewards = zip(*batch)
-        rewards_t = torch.tensor(rewards, device=self.device, dtype=torch.float32)
-        actions_t = torch.tensor(actions, device=self.device, dtype=torch.long)
-
-        pred_scores = []
-        for i, s in enumerate(states):
-            pair_input = build_model_input_from_state(s).to(self.device)
-            scores = self.model(pair_input)
-            a = actions_t[i].item()
-            if a < scores.shape[0]:
-                pred_scores.append(scores[a])
-            else:
-                pred_scores.append(scores.mean())
-        pred_t = torch.stack(pred_scores)
-
-        loss = self.criterion(pred_t, rewards_t)
-        self.optimizer.zero_grad()
-        loss.backward()
-        grad_norm = torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.config.grad_clip)
-        self.optimizer.step()
-
-        try:
-            eps = self.get_epsilon(self.train_steps)
-            with open(self._loss_csv, 'a', encoding='utf-8') as f:
-                f.write(f"{self.train_steps},{loss.item():.6f},{grad_norm.item():.4f},"
-                        f"{len(self.session_buffer)},{eps:.4f},{time.time():.3f}\n")
-        except Exception:
-            pass
-
-        return loss.item()
-
-    def _save_model(self):
-        try:
-            torch.save(self.inference_model.state_dict(), self.config.model_path)
-        except Exception as e:
-            self.logger.error(f"保存模型失败: {e}")
-
-    def _plot_curves(self, final: bool = False):
-        if not _MATPLOTLIB_AVAILABLE:
-            return
-        if not self.loss_history and not self.reward_history:
-            return
-
-        save_path = os.path.join(self.plot_dir, "training_curves.png")
-        try:
-            fig, axes = plt.subplots(3, 1, figsize=(12, 10))
-
-            loss_hist = self.loss_history
-            reward_hist = self.reward_history
-            eps_hist = self.epsilon_history
-
-            if loss_hist:
-                axes[0].plot(range(1, len(loss_hist) + 1), loss_hist, linewidth=0.8, color='blue')
-                axes[0].set_title(f'Loss (total: {len(loss_hist)})')
-                axes[0].set_xlabel('Train step')
-                axes[0].set_ylabel('Loss (MSE)')
-                axes[0].grid(alpha=0.3)
-
-            if reward_hist:
-                max_r = max(reward_hist) if reward_hist else 1.0
-                axes[1].scatter(range(1, len(reward_hist) + 1), reward_hist,
-                                s=2, alpha=0.3, color='gray')
-                if len(reward_hist) >= 50:
-                    ma = np.convolve(reward_hist, np.ones(50)/50, mode='valid')
-                    axes[1].plot(range(50, len(reward_hist) + 1), ma, linewidth=2, color='red')
-                axes[1].set_title(f'Reward (total: {len(reward_hist)})')
-                axes[1].set_xlabel('Reward index')
-                axes[1].set_ylabel('Reward')
-                axes[1].set_ylim([0, max(1.0, max_r * 1.1)])
-                axes[1].grid(alpha=0.3)
-
-            if eps_hist:
-                axes[2].plot(range(1, len(eps_hist) + 1), eps_hist, linewidth=0.8, color='green')
-                axes[2].set_title(f'Epsilon (current: {eps_hist[-1]:.4f})')
-                axes[2].set_xlabel('Reward index')
-                axes[2].set_ylabel('Epsilon')
-                axes[2].set_ylim([0, 1.05])
-                axes[2].grid(alpha=0.3)
-
-            plt.tight_layout()
-            plt.savefig(save_path, dpi=150, bbox_inches='tight')
-            plt.close(fig)
-            self.logger.info(f"📊 训练曲线已更新: {save_path}")
-        except Exception as e:
-            self.logger.error(f"绘图失败: {e}")
+        for k in stats:
+            stats[k] /= max(num_updates, 1)
+        return stats

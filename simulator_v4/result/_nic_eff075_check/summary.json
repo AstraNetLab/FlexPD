@@ -1,0 +1,47 @@
+{
+  "4.0": {
+    "qps": 4.0,
+    "requests": 1000,
+    "duration_s": 256.28764588771463,
+    "goodput_tokens_per_second": 5341.225072548918,
+    "slo_rate_no_e2e": 0.819,
+    "goodput_requests_per_second": 3.195628088756265,
+    "ttft_avg_ms": 221.37716593715163,
+    "ttft_p99_ms": 1289.7695930781047,
+    "tpot_p99_ms": 21.98419475417648,
+    "cross_pair_ratio": 0.621,
+    "goodput_client": 4828.738411145251,
+    "slo_client": 0.768,
+    "ttft_client_p99_ms": 8035.008088113056
+  },
+  "5.0": {
+    "qps": 5.0,
+    "requests": 1000,
+    "duration_s": 231.3128714117993,
+    "goodput_tokens_per_second": 5372.684158969832,
+    "slo_rate_no_e2e": 0.749,
+    "goodput_requests_per_second": 3.2380385727285272,
+    "ttft_avg_ms": 243.4179035504886,
+    "ttft_p99_ms": 1337.311453400558,
+    "tpot_p99_ms": 23.402386336441488,
+    "cross_pair_ratio": 0.639,
+    "goodput_client": 2553.7489392380935,
+    "slo_client": 0.376,
+    "ttft_client_p99_ms": 26273.06541278973
+  },
+  "6.0": {
+    "qps": 6.0,
+    "requests": 1000,
+    "duration_s": 237.19463506301344,
+    "goodput_tokens_per_second": 5255.654284376302,
+    "slo_rate_no_e2e": 0.715,
+    "goodput_requests_per_second": 3.014402074524376,
+    "ttft_avg_ms": 294.03245453519065,
+    "ttft_p99_ms": 1781.0572469462059,
+    "tpot_p99_ms": 23.992269053063445,
+    "cross_pair_ratio": 0.699,
+    "goodput_client": 377.6139370783207,
+    "slo_client": 0.06,
+    "ttft_client_p99_ms": 65336.39594938317
+  }
+}

@@ -1,0 +1,41 @@
+scheduler:
+  default_algorithm: "cb"   # 或 "ppo"
+  cb:
+    # 网络结构
+    global_dim: 12
+    term_dim: 7
+    ctx_dim: 32
+    hidden_dim: 64
+    device: "cpu"
+
+    # 训练超参数
+    learning_rate: 1.0e-4
+    clip_eps: 0.1
+    entropy_coef: 0.005
+    value_coef: 0.5
+    max_grad_norm: 0.5
+    num_epochs: 4
+    batch_size: 32
+
+    # Buffer / 触发
+    update_threshold: 200
+    max_buffer_size: 2000
+
+    # 奖励参数（无 episode bonus，无 baseline_goodput）
+    ttft_slo: 6.0
+    tpot_slo_ms: 20.0
+    token_upper_bound: 2000.0
+    w_ttft: 0.4
+    w_tpot: 0.3
+    w_token: 0.3
+
+    # 同步（1 = 平滑曲线；> 1 = 阶梯曲线）
+    sync_interval: 1
+
+    # 模式
+    training_mode: true
+
+    # 保存
+    checkpoint_path: "checkpoints/cb/model.pt"
+    save_every_updates: 10
+    log_dir: "logs/cb"

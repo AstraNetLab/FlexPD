@@ -3,8 +3,9 @@ from typing import Dict, List, Optional
 from gateway.prefill.store.task import PrefillTask
 from gateway.prefill.store.instance_state import InstanceInfo
 from gateway.prefill.store.network_state import DecodePoolInfo
+from common.scheduling import ReservationStoreMixin
 
-class Store:
+class Store(ReservationStoreMixin):
     def __init__(self, max_tasks: int = 1000000):
         self.max_tasks = max_tasks
         self.tasks: Dict[int, PrefillTask] = {}
@@ -14,6 +15,7 @@ class Store:
         self.instance_history: Dict[int, List[Dict]] = {}  # 实例状态历史时序数据（用于 UI 曲线图）
         self.max_history = 60  # 每个实例保留最近 60 个数据点
         self.lock = asyncio.Lock()
+        self._init_ledger()  # 二级调度预约账本（reserve/release/reserved_units）
 
     # ---------- 任务管理 ----------
     async def add_task(self, task: PrefillTask):
@@ -55,6 +57,7 @@ class Store:
             if instance_id in self.instances:
                 del self.instances[instance_id]
             self.instance_history.pop(instance_id, None)
+            self.release_instance_records_sync(instance_id)
 
     async def get_instance(self, instance_id: int) -> Optional[InstanceInfo]:
         async with self.lock:

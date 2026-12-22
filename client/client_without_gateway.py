@@ -192,6 +192,9 @@ def build_identifier(
         user_ip=user_ip,
         session_id=session_id,
         region=region,
+        # 把本轮实际的 SLO 编码进标识，便于调度侧反解（6s / 20ms 已在映射表中）
+        ttft_ms=int(CONFIG["TTFT_SLO"] * 1000),
+        tpot_ms=int(CONFIG["TPOT_SLO_MS"]),
         model_map=MODEL_MAP,
         ttft_map=TTFT_MAP,
         tpot_map=TPOT_MAP,

@@ -4,6 +4,7 @@ import time
 import sys
 import json
 import logging
+import socket
 from contextlib import asynccontextmanager
 from typing import Optional, Dict, Any
 
@@ -13,6 +14,8 @@ from fastapi.responses import StreamingResponse
 from common.utils.forward import forward_request
 from common.schemas.identifier import InferenceIdentifier
 from common.utils.nic_sensor import NicSensor
+from common.utils.pcie_sensor import PcieSensor
+from common.scheduling import algo_helpers as H
 from gateway.decode.StoreService import Store
 from gateway.decode.SchedulerService import Scheduler
 from gateway.decode.CommService import (
@@ -37,8 +40,13 @@ async def lifespan(app: FastAPI):
     store = Store(max_tasks=config.task.get("store_max", 1000000))
     app.state.store = store
 
-    # 2. 调度器
-    scheduler = Scheduler(store, config.scheduler.default_algorithm)
+    # 2. 调度器（注入 profile / slo 配置，供 slo_aware 等算法消费；未配置则传空 dict）
+    algo_cfg = {}
+    if hasattr(config, "profile"):
+        algo_cfg["profile"] = config.profile
+    if hasattr(config, "slo"):
+        algo_cfg["slo"] = config.slo
+    scheduler = Scheduler(store, config.scheduler.default_algorithm, algo_cfg)
     app.state.scheduler = scheduler
 
     # 3. 实例ID计数器
@@ -52,6 +60,43 @@ async def lifespan(app: FastAPI):
     # - 分布式跨机部署时必须配置 advertise_host 为本机真实 IP（如 172.18.0.167）
     register_ip = getattr(getattr(config, "pool", None), "advertise_host", None) or config.decode.host
 
+    # 4.1 网关侧 NIC 指标感知（需在注册前启动，以便上报网卡最大带宽）
+    net_cfg = getattr(config, "network", None)
+    nic_sample_interval = net_cfg.get("sample_interval", 0.05) if net_cfg else 0.05
+    nic_sensor = NicSensor(
+        bind_ip=register_ip,
+        interface=net_cfg.get("interface") if net_cfg else None,
+        sample_interval=nic_sample_interval,
+        max_bandwidth_hint=(net_cfg.get("max_bandwidth_mbps") if net_cfg else None),
+    )
+    nic_sensor.start()
+    app.state.nic_sensor = nic_sensor
+
+    # 4.2 静态能力参数（固定值/启动实测一次，只在注册时上报给控制器）
+    #   · max_nic_bandwidth  网卡标称速率（Mbps），用于 P-D 池对最大带宽
+    #   · max_decode_req_num decode 池并发能力基准（个），保留配置手填
+    #   · pcie_*             PCIe 链路能力（由 utils/measure_capability.py 实测后填入）
+    max_nic_bandwidth = nic_sensor.max_bandwidth
+    if net_cfg and net_cfg.get("max_bandwidth_mbps"):
+        max_nic_bandwidth = float(net_cfg.get("max_bandwidth_mbps"))
+    cap_cfg = getattr(config, "capability", None)
+    max_decode_req_num = int(
+        cap_cfg.get("max_decode_req_num", config.vllm.get("max_decode_req_num", 128))
+        if cap_cfg else config.vllm.get("max_decode_req_num", 128)
+    )
+    pcie_tx_mbps = float(cap_cfg.get("pcie_tx_mbps", 0.0)) if cap_cfg else 0.0
+    pcie_rx_mbps = float(cap_cfg.get("pcie_rx_mbps", 0.0)) if cap_cfg else 0.0
+
+    # 4.1b 网关侧 PCIe 指标感知（同机 P-D 的 KV 传输带宽，NVML 实时采集）
+    pcie_gpu_index = int(getattr(config.pool, "gpu_index", 0) or 0)
+    pcie_sensor = PcieSensor(
+        gpu_index=pcie_gpu_index,
+        sample_interval=nic_sample_interval,
+        max_bandwidth_hint=max(pcie_tx_mbps, pcie_rx_mbps) if (pcie_tx_mbps or pcie_rx_mbps) else None,
+    )
+    pcie_sensor.start()
+    app.state.pcie_sensor = pcie_sensor
+
     pool_info = {
         "ip": register_ip,
         "port": config.decode.port,
@@ -61,6 +106,13 @@ async def lifespan(app: FastAPI):
         "model_name": config.pool.model_name,
         "region": config.pool.region,
         "pool_type": pool_type,
+        # 机器标识：优先用配置 hostname，否则用本机 hostname，用于同机 P-D 判定
+        "machine_id": getattr(config.pool, "hostname", None) or socket.gethostname(),
+        # ---- 静态能力（不变，仅注册时上报一次） ----
+        "max_nic_bandwidth": max_nic_bandwidth,
+        "max_decode_req_num": max_decode_req_num,
+        "pcie_tx_mbps": pcie_tx_mbps,
+        "pcie_rx_mbps": pcie_rx_mbps,
     }
     registered = False
     while not registered:
@@ -91,19 +143,8 @@ async def lifespan(app: FastAPI):
 
     app.state.health_task = asyncio.create_task(instance_health_check())
 
-    # 6. 网关侧 NIC 指标感知（与 prefill 的 RTT 感知同级，替代原实例上报聚合）
-    net_cfg = getattr(config, "network", None)
-    nic_sample_interval = net_cfg.get("sample_interval", 0.05) if net_cfg else 0.05
-    nic_sensor = NicSensor(
-        bind_ip=register_ip,
-        sample_interval=nic_sample_interval,
-    )
-    nic_sensor.start()
-    app.state.nic_sensor = nic_sensor
-
-    # decode compute_load 归一化参考值：最大并发请求数 × 实例数
-    vllm_cfg = getattr(config, "vllm", None)
-    max_decode_req_num = vllm_cfg.get("max_decode_req_num", 128) if vllm_cfg else 128
+    # 6. decode compute_load 归一化参考值：池并发能力基准（个）× 实例数
+    max_decode_req_num = int(max_decode_req_num)
 
     # 7. 状态上报任务
     report_interval = config.heartbeat.report_interval
@@ -122,10 +163,19 @@ async def lifespan(app: FastAPI):
                 # decode: 求每个实例(running+waiting)之和后除以参考值(参考值 × 实例数)
                 total_reqs = sum((i.running_reqs + i.waiting_reqs) for i in instances)
                 ref = max_decode_req_num * len(instances)
-                compute_load = min(total_reqs / ref, 1.0) if ref > 0 else 0.0
+                # 不截断到 1.0：保留过载信息（可 >1），各调度器按需截断
+                raw = total_reqs / ref if ref > 0 else 0.0
+                compute_load = min(max(raw, 0.0), 10.0)
 
             # NIC 指标由网关侧直接感知
             nic_load, nic_bandwidth = nic_sensor.get()
+
+            # PCIe 指标（同机 KV 传输带宽）
+            pcie_available_mbps, pcie_rtt_ms, _ = pcie_sensor.get()
+
+            # GPU 实时指标：对存活实例取平均（实例 → 网关聚合 → 控制器）
+            gpu_util = sum(i.gpu_util for i in instances) / len(instances) if instances else 0.0
+            gpu_mem_usage = sum(i.gpu_mem_usage for i in instances) / len(instances) if instances else 0.0
 
             status_payload = {
                 "pool_id": app.state.pool_id,
@@ -136,6 +186,10 @@ async def lifespan(app: FastAPI):
                 "compute_load": compute_load,
                 "nic_load": nic_load,
                 "nic_bandwidth": nic_bandwidth,
+                "gpu_util": gpu_util,
+                "gpu_mem_usage": gpu_mem_usage,
+                "pcie_available_mbps": pcie_available_mbps,
+                "pcie_rtt_ms": pcie_rtt_ms,
                 # decode 池不需要 latency_map
             }
             ok = await report_status(controller_url, status_payload)
@@ -164,10 +218,41 @@ async def lifespan(app: FastAPI):
     app.state.health_task.cancel()
     app.state.report_task.cancel()
     nic_sensor.stop()
+    pcie_sensor.stop()
     logger.info("Decode gateway stopped")
 
 app = FastAPI(title="FlexPD Decode Gateway", lifespan=lifespan)
 register_dashboard(app)
+
+
+# ---------- 调度器热切换路由 ----------
+@app.get("/scheduler/status")
+async def scheduler_status(request: Request):
+    """查询当前调度器与可用调度器列表。"""
+    return request.app.state.scheduler.status()
+
+
+@app.post("/scheduler/switch")
+async def scheduler_switch(request: Request):
+    """热切换实例级调度器，失败时保留原调度器不中断服务。
+
+    请求体: {"algorithm": "slo_aware_decode"}  或  {"name": "lowest_generation_throughput"}
+    """
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    name = data.get("algorithm") or data.get("name")
+    if not name:
+        raise HTTPException(status_code=400, detail="Missing 'algorithm' field")
+    try:
+        result = await request.app.state.scheduler.switch(name)
+        logger.info("Decode 网关调度器切换: %s", result)
+        return result
+    except Exception as e:
+        logger.exception("Decode 网关调度器切换失败")
+        raise HTTPException(status_code=400, detail=f"switch failed: {e}")
+
 
 # ---------- 辅助函数 ----------
 async def generate_instance_id(app) -> int:
@@ -242,6 +327,8 @@ async def report_instance_status(request: Request):
         kv_cache_usage = data.get("kv_cache_usage")
         running_reqs = data.get("running_reqs")
         waiting_reqs = data.get("waiting_reqs")
+        gpu_util = data.get("gpu_util", 0.0)
+        gpu_mem_usage = data.get("gpu_mem_usage", 0.0)
         if None in (instance_id, ip, port, prompt_tps, gen_tps, kv_cache_usage, running_reqs, waiting_reqs):
             raise HTTPException(status_code=400, detail="Missing required fields")
         store: Store = request.app.state.store
@@ -255,6 +342,8 @@ async def report_instance_status(request: Request):
         inst.kv_cache_usage = kv_cache_usage
         inst.running_reqs = running_reqs
         inst.waiting_reqs = waiting_reqs
+        inst.gpu_util = gpu_util
+        inst.gpu_mem_usage = gpu_mem_usage
         inst.last_heartbeat = time.time()
         await store.update_instance(inst)
         return {"status": "ok"}
@@ -276,6 +365,8 @@ async def get_instances_status(request: Request):
             "kv_cache_usage": i.kv_cache_usage,
             "running_reqs": i.running_reqs,
             "waiting_reqs": i.waiting_reqs,
+            "gpu_util": i.gpu_util,
+            "gpu_mem_usage": i.gpu_mem_usage,
             "last_heartbeat": i.last_heartbeat,
         } for i in instances]
         return {"instances": result}
@@ -293,6 +384,8 @@ async def handle_request(raw_request: Request, endpoint_type: str):
     task_id = None
     user_ip = None
     task = None
+    decode_handle = None
+    request_arrival = time.time()
 
     try:
         # 1. 读取请求体和头
@@ -327,22 +420,43 @@ async def handle_request(raw_request: Request, endpoint_type: str):
         if task_id is None:
             task_id = int(time.time() * 1000) % 1000000
 
+        config = raw_request.app.state.config
         task = DecodeTask(
             task_id=task_id,
             user_ip=user_ip,
             identifier_hex=identifier_hex,
             identifier=ident,
             original_headers=headers,
-            original_payload=payload
+            original_payload=payload,
+            arrival_time=request_arrival,
+        )
+        task.prompt_tokens = max(1, H.extract_prompt_tokens(task, default=1))
+        task.max_tokens = H.extract_max_tokens(task, H.default_output_tokens(config))
+        task.slo_tpot_ms = float(
+            ident.decode_tpot_ms(H.default_tpot_ms(config))
+            if ident is not None else H.default_tpot_ms(config)
         )
 
-        # 5. 调度：选择 decode 实例
-        config = raw_request.app.state.config
+        # 5. 调度：算法选择与详细 active 登记在同一临界区完成
         scheduler: Scheduler = raw_request.app.state.scheduler
         instances = await (raw_request.app.state.store).get_alive_instances(config.heartbeat.heartbeat_timeout)
         if not instances:
             raise HTTPException(status_code=503, detail="No alive decode instance")
-        chosen_instance = await scheduler.schedule(task, instances)
+        chosen_instance, decode_handle = await scheduler.schedule_and_reserve(
+            task,
+            instances,
+            kind="decode_active",
+            request_id=str(task_id),
+            units=1,
+            metadata={
+                "request_id": str(task_id),
+                "prompt_tokens": task.prompt_tokens,
+                "max_tokens": task.max_tokens,
+                "slo_tpot_ms": task.slo_tpot_ms,
+                "current_context_len": task.prompt_tokens,
+                "start_time": request_arrival,
+            },
+        )
         if not chosen_instance:
             raise HTTPException(status_code=503, detail="No suitable decode instance")
         task.decode_instance_ip = chosen_instance.ip
@@ -377,17 +491,39 @@ async def handle_request(raw_request: Request, endpoint_type: str):
             f"target={chosen_instance.ip}:{chosen_instance.port}"
         )
 
+        # 包裹生成流：确保流结束或客户端断开时释放 decode 实例的在途预约，
+        # 避免长生成请求期间负载虚高 / 泄漏（另有账本 TTL 兜底）。
+        async def _stream_with_release(gen):
+            nonlocal decode_handle
+            try:
+                async for chunk in gen:
+                    if decode_handle is not None:
+                        store.touch_instance_sync(decode_handle)
+                    yield chunk
+            finally:
+                if decode_handle is not None:
+                    store.release_instance_sync(decode_handle)
+                    decode_handle = None
+
         return StreamingResponse(
-            forward_request(
+            _stream_with_release(forward_request(
                 url=target_url,
                 data=payload,
                 use_chunked=payload.get("stream", True),
                 extra_headers=clean_headers
-            ),
+            )),
             media_type="application/json"
         )
 
+    except asyncio.CancelledError:
+        if decode_handle is not None:
+            raw_request.app.state.store.release_instance_sync(decode_handle)
+            decode_handle = None
+        raise
     except HTTPException:
+        if decode_handle is not None:
+            raw_request.app.state.store.release_instance_sync(decode_handle)
+            decode_handle = None
         if task is not None:
             task.status = "decode_failed"
         if t_forward is not None:  # 尽量打印已记录的阶段
@@ -395,6 +531,9 @@ async def handle_request(raw_request: Request, endpoint_type: str):
             logger.info(f"Task {task_id} (user={user_ip}) failed at decode stage, total elapsed: {total_ms:.2f}ms")
         raise
     except Exception as e:
+        if decode_handle is not None:
+            raw_request.app.state.store.release_instance_sync(decode_handle)
+            decode_handle = None
         logger.exception("Handle request error")
         if task is not None:
             task.status = "decode_failed"

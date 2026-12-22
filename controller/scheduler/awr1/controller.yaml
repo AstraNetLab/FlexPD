@@ -1,0 +1,253 @@
+# 3P3D 分布式配置 - 控制器（运行在 170 机器，端口 50052）
+controller:
+  host: "0.0.0.0"
+  port: 50052
+
+# ============================================================================
+# AWR 调度器完整配置
+# ============================================================================
+# 使用说明：
+#   1. 采集数据阶段：mode 设为 "collect"，运行客户端收集数据
+#   2. 离线训练阶段：运行 offline_train.py 训练模型
+#   3. 推理部署阶段：mode 设为 "inference"，加载训练好的模型
+#
+# 每一个参数的详细含义请参考 config.py 里对应的 docstring。
+# ============================================================================
+
+scheduler:
+  # 默认调度算法
+  # 可选值：
+  #   "random_round_robin" - 随机轮询（基线）
+  #   "cb"                 - Contextual Bandit
+  #   "ppo"                - PPO 在线训练
+  #   "awr"                - AWR 离线训练（本算法）
+  default_algorithm: "awr1"
+  # ===== 新增 awr1 配置 =====
+  awr1:
+    # 训练好的模型路径（训练脚本 save 的位置）
+    model_path: "/workspace/llm-stack/FlexPD/controller/scheduler/checkpoints/scheduler.pt"
+
+    # 推理设备
+    device: "cpu"
+
+    # Top-K 采样（推荐 2）
+    top_k: 2
+
+    # Boltzmann 温度（推荐 1.0）
+    temperature: 1.0
+
+    # 模型维度 —— 必须与训练脚本一致，一般不改
+    state_dim: 8
+    cand_dim: 17
+    hidden_dim: 64
+
+  # ==========================================================================
+  # AWR 算法配置
+  # ==========================================================================
+  awr:
+
+    # ------------------------------------------------------------------------
+    # 模式（必须设置）
+    # ------------------------------------------------------------------------
+    # "collect":   多策略轮转采样，收集训练数据。
+    #              此时不会加载模型，只做数据采集。
+    # "inference": 加载离线训练好的模型，做路由推理。
+    #              此时不采集数据。
+    #
+    # 使用流程：先 collect 收集数据，离线训练后改成 inference。
+    # ------------------------------------------------------------------------
+    mode: "collect"
+
+    # ------------------------------------------------------------------------
+    # 网络结构（一般不需要修改）
+    # ------------------------------------------------------------------------
+    global_dim: 12
+    # 全局状态维度。与 features.py 中的 extract_features() 对齐。
+    # 修改时必须同步修改 features.py。
+
+    term_dim: 7
+    # 每个候选对的原子特征维度。构成：
+    #   [0] 能力匹配（prefill）
+    #   [1] 能力匹配（decode）
+    #   [2] 能力匹配（网络）
+    #   [3] 负载均衡（prefill）
+    #   [4] 负载均衡（decode）
+    #   [5] 网络延迟
+    #   [6] 网络带宽
+
+    ctx_dim: 32
+    # 全局上下文嵌入维度。推荐 16 ~ 64。
+    # 太小：信息表达不足；太大：容易过拟合。
+
+    hidden_dim: 64
+    # MLP 隐藏层维度。推荐 32 ~ 128。
+    # 模型参数量约 1 万，CPU 训练完全够用。
+
+    device: "cpu"
+    # 训练/推理设备。"cpu" 或 "cuda" 或 "cuda:0"。
+    # 模型小，CPU 足够。
+
+    # ------------------------------------------------------------------------
+    # 训练超参数
+    # ------------------------------------------------------------------------
+    learning_rate: 1.0e-4
+    # Actor 学习率。推荐 5e-5 ~ 3e-4。
+    # AWR 是监督学习，学习率可以比 PPO 更保守。
+
+    critic_learning_rate: 1.0e-3
+    # Critic（V 网络）学习率。推荐 5e-4 ~ 3e-3。
+    # 比 actor 大 5~10 倍，让 V(s) 快速收敛。
+    # 这是 AWR 的关键：V(s) 准 → advantage 准 → 权重准。
+
+    max_grad_norm: 0.5
+    # 梯度裁剪阈值。推荐 0.5 ~ 1.0。
+
+    batch_size: 64
+    # 训练批量大小。推荐 32 ~ 256。
+
+    v_epochs: 20
+    # V(s) 回归训练轮数。推荐 10 ~ 50。
+    # 先单独把 V(s) 训好，再训 Actor，训练会更稳。
+
+    pi_epochs: 50
+    # AWR 策略学习轮数。推荐 30 ~ 200。
+    # 判断标准：看 loss 曲线平稳 + 验证集 SLO 不再提升。
+
+    beta: 0.5
+    # AWR 温度参数。推荐 0.3 ~ 1.0。
+    # 权重 = exp(advantage / beta)。
+    #   小 beta（0.1）：只学高 advantage 样本，容易过拟合
+    #   大 beta（2.0）：接近普通行为克隆，加权失效
+    # 训练不收敛 → 增大到 1.0
+    # 学不到好策略 → 减小到 0.3
+
+    w_clip: 20.0
+    # 权重裁剪上限。推荐 10 ~ 100。
+    # 把权重裁剪到 [1/w_clip, w_clip]。
+    # 防止极端 advantage 样本主导训练。
+
+    # ------------------------------------------------------------------------
+    # 奖励参数
+    # ------------------------------------------------------------------------
+    ttft_slo: 6.0
+    # TTFT SLO 阈值（秒）。
+    # 应与客户端 benchmark 的 TTFT_SLO 一致。
+
+    tpot_slo_ms: 20.0
+    # TPOT SLO 阈值（毫秒）。
+    # 应与客户端 benchmark 的 TPOT_SLO_MS 一致。
+
+    token_upper_bound: 2000.0
+    # token 数归一化上限。
+    # 建议用数据集里 token 数的 90 分位数。
+
+    w_ttft: 0.4
+    # TTFT 达标奖励权重。推荐 0.3 ~ 0.5。
+
+    w_tpot: 0.3
+    # TPOT 达标奖励权重。推荐 0.2 ~ 0.4。
+
+    w_token: 0.3
+    # token 贡献奖励权重。推荐 0.2 ~ 0.4。
+    # 三个权重之和应 = 1.0。
+
+    # ------------------------------------------------------------------------
+    # 采集
+    # ------------------------------------------------------------------------
+    collect_data_path: "data/awr/collected.pkl"
+    # 采集数据保存路径（pickle 格式）。
+
+    collect_max_samples: 5000
+    # 采集数据量上限。达到后自动保存并停止采集。
+    # 推荐 5000 ~ 200000。
+
+    collectors:
+      # 采集器列表。按顺序轮转使用。
+      # 每个元素：
+      #   name:    采集器名称
+      #   enabled: 是否启用
+      #   repeat:  每轮重复几次（相当于采样量倍数）
+
+      - name: "random_round_robin"
+        # 随机选一个候选。覆盖率最高，保证数据多样性。
+        enabled: false
+        repeat: 1
+
+      - name: "min_compute_load"
+        # 选 compute_load 最小的 prefill 和 decode。偏好低负载。
+        enabled: false
+        repeat: 1
+
+      - name: "min_network_load"
+        # 选 latency/bandwidth 最小的 (i, j)。偏好网络好的。
+        enabled: false
+        repeat: 1
+
+      - name: "strongest_compute"
+        # 选 flops 最大的 prefill 和 mem_bw 最大的 decode。偏好强算力。
+        enabled: false
+        repeat: 1
+
+      - name: "heuristic"
+        # pso_direct 移植（与 controller/scheduler/pso_direct.py 完全一致）。
+        enabled: false
+        repeat: 1
+
+      # ===== term 偏好采集器（默认全关，手动逐个采集）=====
+      # 语义：完全分开选、不算 alpha 加权——P 侧只看 P 单侧项、D 侧只看 D 单侧项，
+      #       各自 argmax（并列随机）后合并成 (i, j)。
+      # term 定义见 features.py：
+      #   0=alpha_p*p_match  1=alpha_d*d_match  2=alpha_n*n_match
+      #   3=p_balance        4=d_balance        5=n_lat       6=n_bw
+      # 单侧项：P 侧=p_match/p_balance（下标 0/3），D 侧=d_match/d_balance（下标 1/4）
+      - name: "match_pd"
+        # 优先能力匹配：P 侧 p_match、D 侧 d_match，分开选（不算 alpha）
+        enabled: true
+        repeat: 1
+
+      - name: "pmatch_dbalance"
+        # 优先 P 侧 p_match + D 侧 d_balance，分开选（不算 alpha）
+        enabled: false
+        repeat: 1
+
+      - name: "dmatch_pbalance"
+        # 优先 D 侧 d_match + P 侧 p_balance，分开选（不算 alpha）
+        enabled: false
+        repeat: 1
+
+      - name: "balance_pd"
+        # 优先 p_balance + d_balance（双侧负载均衡），分开选
+        enabled: false
+        repeat: 1
+
+      - name: "match_net"
+        # 优先 alpha_n*n_match（网络能力匹配）。纯配对项无法拆开，
+        # 保持全配对枚举 argmax（受网络有效性 mask 约束）
+        enabled: false
+        repeat: 1
+
+    # ------------------------------------------------------------------------
+    # 模型
+    # ------------------------------------------------------------------------
+    checkpoint_path: "/llm-stack/workspace_LLL/llm-stack/FlexPD/checkpoints/awr/model.pt"
+    # 模型文件路径。
+    # 采集模式不使用；推理模式从这里加载；离线训练默认保存到这里。
+
+    # ------------------------------------------------------------------------
+    # 日志
+    # ------------------------------------------------------------------------
+    log_dir: "logs/awr"
+    # 日志和训练曲线目录。
+
+
+task:
+  id_max: 1000000
+  store_max: 1000000
+
+pool:
+  heartbeat_timeout: 120
+  check_interval: 120
+  id_start_prefill: 1
+  id_start_decode: 201
+logging:
+  level: "INFO"
